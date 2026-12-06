@@ -6,7 +6,7 @@
     "keywords": ["laravel", "framework"],
     "license": "MIT",
     "require": {
-        "php": "^8.3",
+        "php": "^8.5",
         "bacon/bacon-qr-code": "^3.1",
         "laravel-notification-channels/webpush": "^13.0",
         "laravel/framework": "^13.40",
@@ -22,7 +22,7 @@
         "laravel/sail": "^1.26",
         "mockery/mockery": "^1.6",
         "nunomaduro/collision": "^8.1",
-        "phpunit/phpunit": "^12.0.0"
+        "phpunit/phpunit": "^13.5.0"
     },
     "autoload": {
         "psr-4": {
