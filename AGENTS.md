@@ -35,7 +35,7 @@ Uso single-tenant (un utente principale), ma con multi-user scoping già a livel
 | Notifiche push | laravel-notification-channels/webpush (su minishlink/web-push) | 13.x |
 | 2FA (TOTP + QR) | pragmarx/google2fa + bacon/bacon-qr-code (no Fortify) | 9.x / 3.x |
 | Web server | Nginx | 1.30.7 (Alpine, patch fissata: CVE-2026-123007, CVE-2026-123633) |
-| PHP runtime | PHP-FPM | 8.3.36 (Alpine, patch fissata: CVE-2026-109618, CVE-2026-109619) |
+| PHP runtime | PHP-FPM | 8.5.13 (Alpine, dev, prod e CI allineati). Da 8.5 OPcache è integrato: non va in `docker-php-ext-install` |
 | Node runtime | Node | 24 LTS (Alpine) |
 | Orchestrazione | Docker Compose | v2 |
 
@@ -580,7 +580,7 @@ I file non UTF-8 (ISO-8859-1) vengono convertiti. Validazione MIME estesa nei 3 
 
 ### CI — GitHub Actions
 [.github/workflows/ci.yml](.github/workflows/ci.yml) — trigger su `push`/`pull_request` su `master` e `workflow_call` (la richiama il deploy). Due job:
-- **backend**: PHP 8.3 + estensioni, cache vendor, `pint --test`, `phpstan analyse`, `php artisan test` (SQLite in-memory da `phpunit.xml`).
+- **backend**: PHP 8.5 + estensioni, cache vendor, `pint --test`, `phpstan analyse`, `php artisan test` (SQLite in-memory da `phpunit.xml`).
 - **frontend**: Node 24 con cache npm, `npm ci`, `type-check`, `lint`, `test` (Vitest), `build`.
 
 [.github/dependabot.yml](.github/dependabot.yml) — PR settimanali per composer (`backend/`), npm (`frontend/`) e GitHub Actions; minor/patch raggruppate in una PR per ecosistema, major una per PR. Eccezioni i gruppi npm `eslint` (eslint + plugin/config) e `vue-core` (vue, vue-router, pinia, `@vue/*`), aggiornati insieme anche sulle major perché hanno peer dependency incrociate: una PR singola (es. eslint 10 senza `@vue/eslint-config-typescript` 14.9, vue-router 5 senza Pinia 3) lascia `npm ci` in ERESOLVE. Le immagini Docker non sono incluse: le major di Node/PHP/MySQL si aggiornano a mano.

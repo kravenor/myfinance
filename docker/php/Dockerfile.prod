@@ -1,4 +1,4 @@
-FROM php:8.3.36-fpm-alpine AS base
+FROM php:8.5.13-fpm-alpine AS base
 
 RUN apk add --no-cache \
     bash git curl unzip \
@@ -7,7 +7,7 @@ RUN apk add --no-cache \
 
 RUN docker-php-ext-configure gd --with-freetype --with-jpeg \
  && docker-php-ext-install -j$(nproc) \
-    pdo pdo_mysql mbstring intl zip bcmath gd opcache pcntl sockets
+    pdo pdo_mysql mbstring intl zip bcmath gd pcntl sockets
 
 RUN pecl install redis && docker-php-ext-enable redis
 
