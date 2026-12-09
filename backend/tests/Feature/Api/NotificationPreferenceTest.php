@@ -124,6 +124,23 @@ class NotificationPreferenceTest extends TestCase
         $this->assertSame(1, $user->notifications()->where('data->level', 'warning')->count());
     }
 
+    public function test_threshold_100_notifies_only_exceeded_budgets(): void
+    {
+        config(['finance.notifications.mail' => false]);
+        $user = User::factory()->create(['notification_preferences' => ['budget_threshold' => 100, 'savings_goals' => false]]);
+        $this->budgetSpending($user, 100, 99);
+        $this->actingAs($user);
+        $scanner = app(NotificationScanner::class);
+
+        $scanner->scan($user);
+        $this->assertSame(0, $user->notifications()->count());
+
+        $this->budgetSpending($user, 100, 150);
+        $scanner->scan($user);
+        $this->assertSame(0, $user->notifications()->where('data->level', 'warning')->count());
+        $this->assertSame(1, $user->notifications()->where('data->level', 'exceeded')->count());
+    }
+
     public function test_test_email_reports_log_mailer_and_sends_with_smtp(): void
     {
         $user = User::factory()->create(['email' => 'mario@example.test']);
