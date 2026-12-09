@@ -3,8 +3,8 @@
 > Questo documento è la **fonte di verità** per qualsiasi agente AI (Claude Code, Codex, Cursor, ecc.) che lavora su questo repository.
 > Mantienilo aggiornato a ogni modifica strutturale, ogni nuova fase completata, ogni nuova convenzione introdotta.
 
-Ultimo aggiornamento: **2026-11-21**
-Fase corrente: **nessuna in corso** — inviti alla registrazione (branch `feat/invitations`); prossimi candidati nella coda «Da fare» di §7
+Ultimo aggiornamento: **2026-12-09**
+Fase corrente: **nessuna in corso** — prossimi candidati nella coda «Da fare» di §7
 
 ---
 
@@ -35,7 +35,7 @@ Uso single-tenant (un utente principale), ma con multi-user scoping già a livel
 | Notifiche push | laravel-notification-channels/webpush (su minishlink/web-push) | 13.x |
 | 2FA (TOTP + QR) | pragmarx/google2fa + bacon/bacon-qr-code (no Fortify) | 9.x / 3.x |
 | Web server | Nginx | 1.30.7 (Alpine, patch fissata: CVE-2026-123007, CVE-2026-123633) |
-| PHP runtime | PHP-FPM | 8.3.36 (Alpine, patch fissata: CVE-2026-109618, CVE-2026-109619) |
+| PHP runtime | PHP-FPM | 8.5.13 (Alpine, dev, prod e CI allineati). Da 8.5 OPcache è integrato: non va in `docker-php-ext-install` |
 | Node runtime | Node | 24 LTS (Alpine) |
 | Orchestrazione | Docker Compose | v2 |
 
@@ -317,26 +317,25 @@ make restore FILE=backups/finance-....sql.gz   # ripristino (chiede conferma)
 - [x] **Estensione** — Storico quotazioni (ADR 0002 U1): `prices:backfill` mensile via Yahoo dal primo movimento, solo i buchi, schedulato dopo `prices:fetch`
 - [x] **Estensione** — Filtro di periodo lato server sulla serie investimenti (ADR 0002 U7): `from`/`to` opzionali su `/investments/history`, filtrano solo i punti in uscita; il grafico continua a filtrare lato client
 - [x] **Estensione** — Autenticazione a due fattori ([analisi](docs/analysis/TWO-FACTOR-AUTH-ANALYSIS.md)): TOTP facoltativo per utente con 8 codici di recupero, login in due passi, gestione da Impostazioni ([TwoFactorCard](frontend/src/components/TwoFactorCard.vue)), command d'emergenza `user:two-factor-disable` — dettagli in §8.1
-- [x] **Audit di sicurezza** ([analisi](docs/analysis/SECURITY-AUDIT-ANALYSIS.md)): nessun finding critico o alto; fix in quattro branch. Fatti `fix/auth-hardening` (secondo fattore per rigenerare i codici di recupero, limite per email sul login, risposte uniformi nel recupero password, throttle sul cambio password) e `fix/request-limits` (throttle globale API, periodo massimo dei report, tetti e transazione nell'import, refresh quotazioni limitato all'utente, `per_page` tra 1 e 200, `starts_on` al massimo 5 anni fa) e `fix/output-escaping` (formule neutralizzate nell'export CSV, markdown sicuro nelle email, regex validata anche quando la PATCH cambia solo il pattern), poi `fix/notification-email-change` (password per cambiare l'indirizzo delle notifiche, avviso al vecchio) e `fix/security-logging` (registro di sicurezza su canale dedicato, 90 giorni), `fix/remember-me-revocation` («Esci dagli altri dispositivi», «Ricordami» a 90 giorni) e infine `chore/infra-hardening` (action a SHA con `permissions`, pull delle immagini nel deploy, nginx 1.30 con CSP e `server_tokens off`, niente `X-Forwarded-Host` e `trustHosts`, backup 0600, healthcheck MySQL senza password in argv), `fix/prices-per-provider` (finding 20: quote per provider, batch CoinGecko a blocchi). Resta da decidere il finding 13
+- [x] **Audit di sicurezza** ([analisi](docs/analysis/SECURITY-AUDIT-ANALYSIS.md)): nessun finding critico o alto; fix in quattro branch. Fatti `fix/auth-hardening` (secondo fattore per rigenerare i codici di recupero, limite per email sul login, risposte uniformi nel recupero password, throttle sul cambio password) e `fix/request-limits` (throttle globale API, periodo massimo dei report, tetti e transazione nell'import, refresh quotazioni limitato all'utente, `per_page` tra 1 e 200, `starts_on` al massimo 5 anni fa) e `fix/output-escaping` (formule neutralizzate nell'export CSV, markdown sicuro nelle email, regex validata anche quando la PATCH cambia solo il pattern), poi `fix/notification-email-change` (password per cambiare l'indirizzo delle notifiche, avviso al vecchio) e `fix/security-logging` (registro di sicurezza su canale dedicato, 90 giorni), `fix/remember-me-revocation` («Esci dagli altri dispositivi», «Ricordami» a 90 giorni) e infine `chore/infra-hardening` (action a SHA con `permissions`, pull delle immagini nel deploy, nginx 1.30 con CSP e `server_tokens off`, niente `X-Forwarded-Host` e `trustHosts`, backup 0600, healthcheck MySQL senza password in argv), `fix/prices-per-provider` (finding 20: quote per provider, batch CoinGecko a blocchi) e `fix/password-uncompromised` (finding 13: `Password::defaults()` con `uncompromised()` solo in produzione, Have I Been Pwned dichiarato nella Privacy)
 - [x] **Estensione** — Riepilogo mensile con grafica propria ([MonthlySummaryNotification](backend/app/Notifications/MonthlySummaryNotification.php) + vista `mail.monthly-summary`) e logo nell'header comune delle email; smtp4dev con interfaccia web in dev, test bloccati sul database di sviluppo
 - [x] **Fix** — Ricorrenti nei giorni non lavorativi ([analisi](docs/analysis/RECURRING-BUSINESS-DAYS-ANALYSIS.md)): weekend e festivi nazionali italiani fanno slittare il movimento al primo giorno lavorativo successivo, senza spostare la cadenza; stessa regola in previsioni e report
 - [x] **Fix** — Ricorrenti a fine mese ([analisi](docs/analysis/RECURRING-MONTH-END-ANALYSIS.md)): le cadenze mensile/trimestrale/annuale tornano sul giorno di `starts_on` dopo un mese più corto (31/1 → 28/2 → 31/3); calcolo unico in `App\Support\Cadence`, usato anche dalle voci degli scenari
 - [x] **Estensione** — Stampa dei Report: pulsante «Stampa» in [ReportsView](frontend/src/views/ReportsView.vue) con `window.print()` (PDF via «Salva come PDF» del browser); in stampa intestazione con logo e periodo, totali e grafico entrate/uscite sempre presenti (timeline caricata al clic fuori da «Andamento»), sidebar, header e filtri con `print:hidden`, canvas scalati in `@media print`, tema chiaro forzato in stampa dallo store del tema
-- [x] **Estensione** — Immobili negli investimenti (branch `feat/real-estate`, merge da decidere): `asset_type = 'real_estate'`, valore = costo d'acquisto o ultima valutazione manuale rivalutati con l'indice ISTAT IPAB delle abitazioni esistenti, esteso prima del 2010 con la serie nazionale BIS; zona OMI facoltativa da quotazioni caricate dall'utente, con ISTAT prima e dopo i semestri caricati (dettagli in §17)
+- [x] **Estensione** — Immobili negli investimenti (2026-12-09): `asset_type = 'real_estate'`, valore = costo d'acquisto o ultima valutazione manuale rivalutati con l'indice ISTAT IPAB delle abitazioni esistenti, esteso prima del 2010 con la serie nazionale BIS; zona OMI facoltativa da quotazioni caricate dall'utente, con ISTAT prima e dopo i semestri caricati (dettagli in §17)
 
 - [x] **Secondo audit di sicurezza** (2026-10-16, intero repository su `2dfddcb`, verifiche solo sul sorgente e in sandbox offline): nessun finding critico o alto, 8 confermati e corretti in PR singole (#95-#102). Medium: una ricorrente in errore non ferma più `recurring:run` per gli altri utenti (`try/catch` per ricorrente); regex delle regole con `pcre.backtrack_limit` 10.000 e massimo 50 per utente; movimenti di investimento dal 1970 in poi e massimo 200 strumenti per utente (storico mensile). Low: `throttle:5,1` su `PUT notification-preferences` (verifica `current_password`); `App\Support\MailText::escape` sulle righe email con testo salvato (un `\[` riapriva i link markdown); il reset password elimina le push e l'indirizzo di notifica collegati prima (account registrato da altri); `restore.sh` azzera `remember_token`, `sessions` e il DB Redis di default; `FINANCE_REGISTRATION` chiusa se manca. Rivalidati i fix del primo audit: tengono. `composer audit` e `npm audit --omit=dev` puliti; `npm audit` completo segnala 6 advisory solo in devDependencies (braces via Tailwind 3 e `@vue/eslint-config-typescript`, input solo dalle configurazioni del repo), senza fix se non passando a Tailwind 4
 - [x] **Ipotesi dell'audit 2026-10-16** (validate il 2026-10-21, tutte confermate, nessuna grave): il logout disattiva le push del dispositivo; nginx e MySQL di sviluppo solo su `127.0.0.1`; formule CSV neutralizzate anche dopo un `;`; `InstrumentPrice::key()` ignora le maiuscole come la collation (un holding `vwce.de` perdeva le quote salvate come `VWCE.DE`). Accettato senza fix: il fetch notturno fa una richiesta per simbolo distinto di tutti gli utenti e il backfill riprova ogni notte i simboli senza quote (tetto: registrazione chiusa e 200 strumenti per utente). Primo restore reale di `restore.sh` su sviluppo riuscito: dati del dump, `remember_token` e `sessions` azzerati, DB Redis svuotato (tolto il falso «AUTH failed» di redis-cli su Redis senza password)
 - [x] **Tailwind 4** (2026-10-21): tool ufficiale `@tailwindcss/upgrade` (eseguito in un container `node:24` Debian: su Alpine `tree-sitter` non compila) per i rename nei template, `style.css` ricostruito a mano tenendo le classi componente in `@layer components`; `@tailwindcss/vite` al posto di PostCSS, via `tailwind.config.js`, `postcss.config.js`, `autoprefixer` e l'override di `postcss-selector-parser`. Classi generate confrontate con la build v3: stesse coperture. Browser minimi: Safari/iOS 16.4, Chrome 111, Firefox 128. `npm audit` completo scende da 6 a 4 advisory, tutti braces via `@vue/eslint-config-typescript`
 - [x] **Estensione** — Inviti alla registrazione (2026-11-21): ruolo admin da console, link monouso legati a un'email o generici, email e link da copiare, revoca. Dettagli in §8.1 «Inviti»
+- [x] **Notifiche** — budget «solo sforato»: nessuna opzione nuova, basta `budget_threshold = 100` (lo stato `exceeded` precede `warning`); indicato nell'aiuto della soglia in Impostazioni
+- [x] **Fix** — `LoginTest` instabile: `freezeTime()` nel test del limite per email, il messaggio «Riprova tra 15 minuti» non dipende più dalla velocità della macchina
+- [x] **Riconciliazione conto** — scartata il 2026-12-09 (branch `feat/riconciliazione` tenuto su origin come archivio, MR chiusa senza merge): gli estratti importati sono completi da una data in poi, il pregresso si copre con `initial_balance` al giorno prima del primo movimento importato
 ### Da fare (coda, non ancora analizzati salvo dove indicato)
-- [ ] **`LoginTest` instabile** — `login is limited per email across ips` fallisce su macchine lente («14 minuti» invece di 15): fissare il tempo con `Carbon::setTestNow()`
-- [ ] **Audit finding 13** — `uncompromised()` sulla password: va deciso, richiede di dichiarare Have I Been Pwned in Privacy e Cookie
-- [ ] **Riconciliazione conto** — branch `feat/riconciliazione` (fermo al 2026-09-03, non mergiato): decidere se riprenderlo o scartarlo
 - [ ] **Multitenant / workspace condivisi** — [analisi](docs/analysis/MULTITENANT_ANALYSIS.md) pronta, nessuna implementazione
 - [ ] **ADR 0002 U5** — aggancio movimento investimento ↔ transazione di cassa (prima decidere chi comanda)
 - [ ] **ADR 0002 U4** — FIFO come metodo di costo alternativo (solo se serve per la dichiarazione fiscale)
 - [ ] **ADR 0002 U3** — `investment_plans` dedicati: in gran parte coperto dalla rata PAC sulle ricorrenti, probabilmente da scartare
-- [ ] **Notifiche** — decidere se serve un'opzione budget «solo sforato» (aperta nell'[analisi](docs/analysis/NOTIFICATIONS-ANALYSIS.md))
 
 ## 8. Schema dati (implementato in Fase 2)
 
@@ -583,7 +582,7 @@ I file non UTF-8 (ISO-8859-1) vengono convertiti. Validazione MIME estesa nei 3 
 
 ### CI — GitHub Actions
 [.github/workflows/ci.yml](.github/workflows/ci.yml) — trigger su `push`/`pull_request` su `master` e `workflow_call` (la richiama il deploy). Due job:
-- **backend**: PHP 8.3 + estensioni, cache vendor, `pint --test`, `phpstan analyse`, `php artisan test` (SQLite in-memory da `phpunit.xml`).
+- **backend**: PHP 8.5 + estensioni, cache vendor, `pint --test`, `phpstan analyse`, `php artisan test` (SQLite in-memory da `phpunit.xml`).
 - **frontend**: Node 24 con cache npm, `npm ci`, `type-check`, `lint`, `test` (Vitest), `build`.
 
 [.github/dependabot.yml](.github/dependabot.yml) — PR settimanali per composer (`backend/`), npm (`frontend/`) e GitHub Actions; minor/patch raggruppate in una PR per ecosistema, major una per PR. Eccezioni i gruppi npm `eslint` (eslint + plugin/config) e `vue-core` (vue, vue-router, pinia, `@vue/*`), aggiornati insieme anche sulle major perché hanno peer dependency incrociate: una PR singola (es. eslint 10 senza `@vue/eslint-config-typescript` 14.9, vue-router 5 senza Pinia 3) lascia `npm ci` in ERESOLVE. Le immagini Docker non sono incluse: le major di Node/PHP/MySQL si aggiornano a mano.
@@ -895,7 +894,7 @@ Colonna JSON `users.notification_preferences` (cast `array`); default in `User::
 | `email_address` | `null` | Destinazione email custom (`User::routeNotificationForMail`); null = email account |
 | `budget` | `true` | Abilita gli avvisi budget nello scanner |
 | `savings_goals` | `true` | Abilita gli avvisi obiettivi nello scanner |
-| `budget_threshold` | `80` | Soglia % "warning" (passata a `BudgetAlertService::alerts()`, usata anche da `/budgets/alerts`) |
+| `budget_threshold` | `80` | Soglia % "warning" (passata a `BudgetAlertService::alerts()`, usata anche da `/budgets/alerts`); `100` = solo sforato |
 | `pac` | `true` | Avviso dopo le rate PAC registrate dal runner |
 | `stale_prices` | `true` | Avviso per quotazioni ferme |
 | `monthly_summary` | `true` | Riepilogo del mese chiuso |

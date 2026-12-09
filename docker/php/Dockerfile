@@ -1,4 +1,4 @@
-FROM php:8.3.36-fpm-alpine
+FROM php:8.5.13-fpm-alpine
 
 ARG UID=1000
 ARG GID=1000
@@ -30,7 +30,6 @@ RUN docker-php-ext-configure gd --with-freetype --with-jpeg \
     zip \
     bcmath \
     gd \
-    opcache \
     pcntl \
     sockets
 

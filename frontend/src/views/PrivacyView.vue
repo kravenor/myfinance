@@ -72,7 +72,10 @@ import { LEGAL } from '@/lib/legal'
       Per tassi di cambio, quotazioni e indici dei prezzi delle abitazioni il server interroga fonti pubbliche di dati
       (Frankfurter/BCE, Yahoo Finance, CoinGecko, Borsa Italiana, Teleborsa, ISTAT, BIS). A queste fonti arrivano solo
       codici di valute, di strumenti finanziari (es. un ticker o un ISIN) e di territori (es. «Centro»), mai dati che ti
-      identificano. Il tuo browser non contatta altri servizi esterni, salvo il servizio push se attivi le notifiche.
+      identificano. Quando scegli o cambi la password, il server controlla su Have I Been Pwned che non compaia in
+      fughe di dati note: al servizio arrivano solo i primi 5 caratteri di un'impronta (hash SHA-1) della password, mai
+      la password, la tua email o altri dati. Il tuo browser non contatta altri servizi esterni, salvo il servizio push
+      se attivi le notifiche.
     </p>
 
     <h2>Per quanto tempo</h2>
