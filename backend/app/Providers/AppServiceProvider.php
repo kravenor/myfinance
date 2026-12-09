@@ -10,6 +10,7 @@ use Illuminate\Mail\Markdown;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use Illuminate\Validation\Rules\Password;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -32,6 +33,10 @@ class AppServiceProvider extends ServiceProvider
         Markdown::withSecuredEncoding();
 
         RateLimiter::for('api', fn (Request $request) => Limit::perMinute(300)->by($request->user()?->id ?: $request->ip()));
+
+        // Have I Been Pwned riceve solo i primi 5 caratteri dello SHA-1 e, se non risponde, la password passa.
+        // Fuori dalla produzione niente chiamate esterne (test e sviluppo).
+        Password::defaults(fn () => $this->app->isProduction() ? Password::min(8)->uncompromised() : Password::min(8));
 
         // Gestione inviti. Il ruolo si assegna solo da console (`user:admin`).
         Gate::define('admin', fn (User $user): bool => $user->is_admin);
