@@ -53,7 +53,7 @@ Quattro branch, in quest'ordine:
 3. **`fix/output-escaping`** (5, 18, 24): neutralizzazione delle formule nel CSV, markdown sicuro nelle email, validazione regex in PATCH.
 4. **`chore/infra-hardening`** (9, 10, 14, 22, 23): action a SHA e `permissions`, pull delle immagini nel deploy, nginx 1.28 con `server_tokens off` e CSP, `trustProxies` ristretto con `trustHosts`, `umask 077` nei backup, healthcheck senza password in chiaro.
 
-Da decidere con il proprietario prima di intervenire: **11** (CA locale e certificati sui dispositivi), **13** (`uncompromised()` chiama Have I Been Pwned: va dichiarato nelle pagine Privacy e Cookie). **20** deciso: quote per provider (branch `fix/prices-per-provider`). **21** risolto nel branch `fix/remember-me-revocation`. **11** è rinviato: lo stack Raspberry non è in uso. **19** deciso: password più avviso al vecchio indirizzo (branch `fix/notification-email-change`). **8** deciso: canale di log dedicato, 90 giorni (branch `fix/security-logging`).
+Da decidere con il proprietario prima di intervenire: **11** (CA locale e certificati sui dispositivi), **13** (`uncompromised()` chiama Have I Been Pwned: va dichiarato nelle pagine Privacy e Cookie). **20** deciso: quote per provider (branch `fix/prices-per-provider`). **21** risolto nel branch `fix/remember-me-revocation`. **11** è rinviato: lo stack Raspberry non è in uso. **19** deciso: password più avviso al vecchio indirizzo (branch `fix/notification-email-change`). **8** deciso: canale di log dedicato, 90 giorni (branch `fix/security-logging`).  **13** deciso: `uncompromised()` solo in produzione, dichiarato nella Privacy (branch `fix/password-uncompromised`).
 
 ## 3. Dettaglio dei fix
 
