@@ -331,7 +331,6 @@ make restore FILE=backups/finance-....sql.gz   # ripristino (chiede conferma)
 - [x] **Fix** — `LoginTest` instabile: `freezeTime()` nel test del limite per email, il messaggio «Riprova tra 15 minuti» non dipende più dalla velocità della macchina
 - [x] **Riconciliazione conto** — scartata il 2026-12-09 (branch `feat/riconciliazione` tenuto su origin come archivio, MR chiusa senza merge): gli estratti importati sono completi da una data in poi, il pregresso si copre con `initial_balance` al giorno prima del primo movimento importato
 ### Da fare (coda, non ancora analizzati salvo dove indicato)
-- [ ] **Audit finding 13** — `uncompromised()` sulla password: va deciso, richiede di dichiarare Have I Been Pwned in Privacy e Cookie
 - [ ] **Multitenant / workspace condivisi** — [analisi](docs/analysis/MULTITENANT_ANALYSIS.md) pronta, nessuna implementazione
 - [ ] **ADR 0002 U5** — aggancio movimento investimento ↔ transazione di cassa (prima decidere chi comanda)
 - [ ] **ADR 0002 U4** — FIFO come metodo di costo alternativo (solo se serve per la dichiarazione fiscale)
