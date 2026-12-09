@@ -3,7 +3,7 @@
 > Quattro passi in ordine, uno per branch: (1) avvisi tempestivi, (2) push sulla PWA, (3) nuovi tipi di avviso, (4) limiti attuali.
 > Riferimento: [AGENTS.md §18](../../AGENTS.md).
 
-> **Decisioni (2026-10-02):** push con `laravel-notification-channels/webpush`; nuovi avvisi: rata PAC, quotazioni ferme, spesa importante, riepilogo mensile. «Budget sforato» esiste già: dal passo 1 arriva in tempo reale (da chiarire al passo 3 se serve un'opzione «solo sforato»).
+> **Decisioni (2026-10-02):** push con `laravel-notification-channels/webpush`; nuovi avvisi: rata PAC, quotazioni ferme, spesa importante, riepilogo mensile. «Budget sforato» esiste già: dal passo 1 arriva in tempo reale (opzione «solo sforato» decisa il 2026-12-09: non serve, basta la soglia a 100).
 
 ## 1. Flusso attuale
 
