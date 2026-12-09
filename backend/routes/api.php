@@ -122,6 +122,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('net-worth', 'netWorth')->name('reports.net-worth');
         Route::get('period-comparison', 'periodComparison')->name('reports.period-comparison');
         Route::get('category-trend', 'categoryTrend')->name('reports.category-trend');
+        Route::get('category-matrix', 'categoryMatrix')->name('reports.category-matrix');
         Route::get('top-transactions', 'topTransactions')->name('reports.top-transactions');
         Route::get('cash-flow-forecast', 'cashFlowForecast')->name('reports.cash-flow-forecast');
         Route::get('expense-forecast/compare', 'expenseForecastCompare')->name('reports.expense-forecast.compare');
