@@ -86,6 +86,7 @@ class LoginTest extends TestCase
     public function test_login_is_limited_per_email_across_ips(): void
     {
         User::factory()->create(['email' => 'mario@example.com', 'password' => Hash::make('Password123!')]);
+        $this->freezeTime();
 
         // Un IP diverso per tentativo: il limite email+IP non scatta, quello per sola email sì.
         for ($i = 1; $i <= 10; $i++) {
