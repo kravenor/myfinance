@@ -3,8 +3,8 @@
 > Questo documento è la **fonte di verità** per qualsiasi agente AI (Claude Code, Codex, Cursor, ecc.) che lavora su questo repository.
 > Mantienilo aggiornato a ogni modifica strutturale, ogni nuova fase completata, ogni nuova convenzione introdotta.
 
-Ultimo aggiornamento: **2026-11-21**
-Fase corrente: **nessuna in corso** — inviti alla registrazione (branch `feat/invitations`); prossimi candidati nella coda «Da fare» di §7
+Ultimo aggiornamento: **2026-12-09**
+Fase corrente: **nessuna in corso** — prossimi candidati nella coda «Da fare» di §7
 
 ---
 
@@ -327,8 +327,8 @@ make restore FILE=backups/finance-....sql.gz   # ripristino (chiede conferma)
 - [x] **Ipotesi dell'audit 2026-10-16** (validate il 2026-10-21, tutte confermate, nessuna grave): il logout disattiva le push del dispositivo; nginx e MySQL di sviluppo solo su `127.0.0.1`; formule CSV neutralizzate anche dopo un `;`; `InstrumentPrice::key()` ignora le maiuscole come la collation (un holding `vwce.de` perdeva le quote salvate come `VWCE.DE`). Accettato senza fix: il fetch notturno fa una richiesta per simbolo distinto di tutti gli utenti e il backfill riprova ogni notte i simboli senza quote (tetto: registrazione chiusa e 200 strumenti per utente). Primo restore reale di `restore.sh` su sviluppo riuscito: dati del dump, `remember_token` e `sessions` azzerati, DB Redis svuotato (tolto il falso «AUTH failed» di redis-cli su Redis senza password)
 - [x] **Tailwind 4** (2026-10-21): tool ufficiale `@tailwindcss/upgrade` (eseguito in un container `node:24` Debian: su Alpine `tree-sitter` non compila) per i rename nei template, `style.css` ricostruito a mano tenendo le classi componente in `@layer components`; `@tailwindcss/vite` al posto di PostCSS, via `tailwind.config.js`, `postcss.config.js`, `autoprefixer` e l'override di `postcss-selector-parser`. Classi generate confrontate con la build v3: stesse coperture. Browser minimi: Safari/iOS 16.4, Chrome 111, Firefox 128. `npm audit` completo scende da 6 a 4 advisory, tutti braces via `@vue/eslint-config-typescript`
 - [x] **Estensione** — Inviti alla registrazione (2026-11-21): ruolo admin da console, link monouso legati a un'email o generici, email e link da copiare, revoca. Dettagli in §8.1 «Inviti»
+- [x] **Fix** — `LoginTest` instabile: `freezeTime()` nel test del limite per email, il messaggio «Riprova tra 15 minuti» non dipende più dalla velocità della macchina
 ### Da fare (coda, non ancora analizzati salvo dove indicato)
-- [ ] **`LoginTest` instabile** — `login is limited per email across ips` fallisce su macchine lente («14 minuti» invece di 15): fissare il tempo con `Carbon::setTestNow()`
 - [ ] **Audit finding 13** — `uncompromised()` sulla password: va deciso, richiede di dichiarare Have I Been Pwned in Privacy e Cookie
 - [ ] **Riconciliazione conto** — branch `feat/riconciliazione` (fermo al 2026-09-03, non mergiato): decidere se riprenderlo o scartarlo
 - [ ] **Multitenant / workspace condivisi** — [analisi](docs/analysis/MULTITENANT_ANALYSIS.md) pronta, nessuna implementazione
