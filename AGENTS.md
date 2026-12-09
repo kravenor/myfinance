@@ -330,11 +330,11 @@ make restore FILE=backups/finance-....sql.gz   # ripristino (chiede conferma)
 - [x] **Notifiche** — budget «solo sforato»: nessuna opzione nuova, basta `budget_threshold = 100` (lo stato `exceeded` precede `warning`); indicato nell'aiuto della soglia in Impostazioni
 - [x] **Fix** — `LoginTest` instabile: `freezeTime()` nel test del limite per email, il messaggio «Riprova tra 15 minuti» non dipende più dalla velocità della macchina
 - [x] **Riconciliazione conto** — scartata il 2026-12-09 (branch `feat/riconciliazione` tenuto su origin come archivio, MR chiusa senza merge): gli estratti importati sono completi da una data in poi, il pregresso si copre con `initial_balance` al giorno prima del primo movimento importato
+- [x] **ADR 0002 U3** — `investment_plans` dedicati scartati il 2026-12-09: la rata PAC sulle ricorrenti collegate a un holding copre già il caso
 ### Da fare (coda, non ancora analizzati salvo dove indicato)
 - [ ] **Multitenant / workspace condivisi** — [analisi](docs/analysis/MULTITENANT_ANALYSIS.md) pronta, nessuna implementazione
 - [ ] **ADR 0002 U5** — aggancio movimento investimento ↔ transazione di cassa (prima decidere chi comanda)
 - [ ] **ADR 0002 U4** — FIFO come metodo di costo alternativo (solo se serve per la dichiarazione fiscale)
-- [ ] **ADR 0002 U3** — `investment_plans` dedicati: in gran parte coperto dalla rata PAC sulle ricorrenti, probabilmente da scartare
 
 ## 8. Schema dati (implementato in Fase 2)
 
