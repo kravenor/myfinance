@@ -60,6 +60,48 @@ class AdvancedReportTest extends TestCase
             ->assertJsonPath('data.delta.expense_pct', '100.00');
     }
 
+    public function test_category_matrix_groups_subcategories_under_their_parent(): void
+    {
+        $user = User::factory()->create();
+        $account = Account::factory()->for($user)->create();
+        $home = Category::factory()->for($user)->create(['name' => 'Casa', 'type' => 'expense']);
+        $rent = Category::factory()->for($user)->create(['name' => 'Affitto', 'type' => 'expense', 'parent_id' => $home->id]);
+        $bills = Category::factory()->for($user)->create(['name' => 'Bollette', 'type' => 'expense', 'parent_id' => $home->id]);
+        $food = Category::factory()->for($user)->create(['name' => 'Spesa', 'type' => 'expense']);
+        $expense = fn (?Category $c, float $amount, string $date) => Transaction::factory()->for($user)->for($account, 'account')
+            ->create(['category_id' => $c?->id, 'type' => 'expense', 'amount' => $amount, 'occurred_at' => $date]);
+
+        $expense($rent, 500, '2026-04-05');
+        $expense($rent, 500, '2026-05-05');
+        $expense($bills, 80, '2026-05-20');
+        $expense($home, 20, '2026-05-21');
+        $expense($food, 300, '2026-04-10');
+        $expense(null, 15, '2026-05-30');
+        $expense($food, 999, '2026-06-01'); // fuori periodo
+        Transaction::factory()->for($user)->for($account, 'account')->for($food, 'category')
+            ->create(['type' => 'income', 'amount' => 50, 'occurred_at' => '2026-05-01']);
+        $other = User::factory()->create();
+        Transaction::factory()->for($other)->for(Account::factory()->for($other)->create(), 'account')
+            ->create(['type' => 'expense', 'amount' => 777, 'occurred_at' => '2026-05-01']);
+
+        $this->actingAs($user)
+            ->getJson('/api/reports/category-matrix?from=2026-04-01&to=2026-05-31&type=expense')
+            ->assertOk()
+            ->assertJsonPath('data.periods', ['2026-04', '2026-05'])
+            ->assertJsonPath('data.totals', ['800.00', '615.00'])
+            ->assertJsonPath('data.total', '1415.00')
+            ->assertJsonPath('data.rows.0.category_name', 'Casa')
+            ->assertJsonPath('data.rows.0.values', ['500.00', '600.00'])
+            ->assertJsonPath('data.rows.0.total', '1100.00')
+            ->assertJsonPath('data.rows.0.children.*.category_name', ['Affitto', 'Bollette', 'Altro'])
+            ->assertJsonPath('data.rows.0.children.2.values', ['0.00', '20.00'])
+            ->assertJsonPath('data.rows.1.category_name', 'Spesa')
+            ->assertJsonPath('data.rows.1.children', [])
+            ->assertJsonPath('data.rows.2.category_id', null)
+            ->assertJsonPath('data.rows.2.category_name', 'Senza categoria')
+            ->assertJsonPath('data.rows.2.total', '15.00');
+    }
+
     public function test_category_trend_returns_top_categories_with_monthly_series(): void
     {
         $user = User::factory()->create();

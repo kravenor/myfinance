@@ -341,3 +341,13 @@
     height: auto !important;
   }
 }
+
+/* Le tabelle categorie × mesi della stampa dettagliata vanno su pagine orizzontali. */
+@page landscape {
+  size: A4 landscape;
+}
+@media print {
+  .report-matrix {
+    page: landscape;
+  }
+}
