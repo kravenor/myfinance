@@ -208,10 +208,13 @@ async function print(withDetail = false) {
   resizeCharts(true)
   window.addEventListener(
     'afterprint',
-    () => {
+    async () => {
       printing.value = false
       detailed.value = false
-      resizeCharts(false)
+      // afterprint può arrivare con il layout di stampa ancora attivo (contenitori h-auto alti quanto
+      // il canvas): si misura solo dopo che Vue ha aggiornato il DOM e il browser ha ridisegnato a schermo.
+      await nextTick()
+      requestAnimationFrame(() => resizeCharts(false))
     },
     { once: true },
   )
@@ -221,8 +224,12 @@ async function print(withDetail = false) {
 // Su mobile il canvas è largo quanto il telefono: per la stampa lo si ridisegna a misura di foglio.
 function resizeCharts(forPrint: boolean) {
   for (const chart of Object.values(ChartJS.instances)) {
-    if (!forPrint) chart.resize()
-    else if ('type' in chart.config && chart.config.type === 'doughnut') chart.resize(240, 240)
+    if (!forPrint) {
+      // Senza le misure fisse della stampa il contenitore torna a dare lui la misura al canvas.
+      chart.canvas.style.width = ''
+      chart.canvas.style.height = ''
+      chart.resize()
+    } else if ('type' in chart.config && chart.config.type === 'doughnut') chart.resize(240, 240)
     else chart.resize(720, 320)
   }
 }
