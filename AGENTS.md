@@ -333,8 +333,10 @@ make restore FILE=backups/finance-....sql.gz   # ripristino (chiede conferma)
 - [x] **Riconciliazione conto** — scartata il 2026-12-09 (branch `feat/riconciliazione` tenuto su origin come archivio, MR chiusa senza merge): gli estratti importati sono completi da una data in poi, il pregresso si copre con `initial_balance` al giorno prima del primo movimento importato
 - [x] **ADR 0002 U3** — `investment_plans` dedicati scartati il 2026-12-09: la rata PAC sulle ricorrenti collegate a un holding copre già il caso
 - [x] **Estensione** — Stampa dettagliata dei Report (2026-12-09): tabelle categorie × mesi di uscite ed entrate con sottocategorie e totali di riga e colonna, da `/reports/category-matrix`
+- [x] **Estensione** — Calcolo della rata di un mutuo o prestito nelle voci degli scenari (2026-12-22, [analisi](docs/analysis/MORTGAGE-ANALYSIS.md) §3.9): solo frontend, compila il form della voce mensile
 ### Da fare (coda, non ancora analizzati salvo dove indicato)
 - [ ] **Multitenant / workspace condivisi** — [analisi](docs/analysis/MULTITENANT_ANALYSIS.md) pronta, nessuna implementazione
+- [ ] **Mutui e prestiti nel patrimonio** — [analisi](docs/analysis/MORTGAGE-ANALYSIS.md) pronta, da fare quando c'è un debito reale da inserire
 - [ ] **ADR 0002 U5** — aggancio movimento investimento ↔ transazione di cassa (prima decidere chi comanda)
 - [ ] **ADR 0002 U4** — FIFO come metodo di costo alternativo (solo se serve per la dichiarazione fiscale)
 
@@ -958,7 +960,7 @@ Gli item `expense` con `category_id = null` confluiscono nella riga "Senza categ
 1. **KPI** scenario applicato: entrate totali, uscite totali, **resta totale** (somma N mesi), mese peggiore.
 2. **Tabella mese per mese**: Entrate / Uscite / di cui scenario / **Resta a fine mese** (colorato verde-rosso) / Δ vs baseline.
 3. **Confronto scenari**: tabella scenari × mesi con il `net` per ognuno + Totale + Δ baseline (richiama `/expense-forecast/compare`). La riga corrispondente allo scenario selezionato è evidenziata.
-4. **Lista scenari** con CRUD inline (nome, colore, descrizione, attivo); bottone "Spese" apre la modale di gestione degli item (descrizione, conto, categoria, valuta, cadenza, date) — la valuta del form si auto-allinea al conto scelto.
+4. **Lista scenari** con CRUD inline (nome, colore, descrizione, attivo); bottone "Spese" apre la modale di gestione degli item (descrizione, conto, categoria, valuta, cadenza, date) — la valuta del form si auto-allinea al conto scelto. [LoanCalculator](frontend/src/components/LoanCalculator.vue) calcola la rata di un mutuo o prestito (`src/lib/loan.ts`, piano alla francese in centesimi, anche a +1 e +2 punti) e compila la voce mensile.
 5. **Dettaglio uscite per categoria** (collassabile): la vecchia heatmap categoria×mese resta disponibile per chi vuole la composizione delle uscite.
 
 ## 9. Per gli agenti: regole operative

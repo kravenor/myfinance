@@ -11,6 +11,7 @@ import Amount from '@/components/ui/Amount.vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import FieldError from '@/components/ui/FieldError.vue'
+import LoanCalculator from '@/components/LoanCalculator.vue'
 import FormErrors from '@/components/ui/FormErrors.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
 import { useFormDirty } from '@/composables/useFormDirty'
@@ -245,6 +246,11 @@ async function loadItems() {
   } finally {
     itemsLoading.value = false
   }
+}
+
+// Rata calcolata da LoanCalculator: compila il form, il salvataggio resta all'utente.
+function applyLoan(item: { amount: string; description: string; starts_on: string; ends_on: string }) {
+  itemForm.value = { ...itemForm.value, ...item, type: 'expense', cadence: 'monthly', interval: 1 }
 }
 
 async function addItem() {
@@ -715,6 +721,8 @@ onMounted(async () => {
             </svg>
           </button>
         </div>
+
+        <LoanCalculator :currency="itemForm.currency" :starts-on="itemForm.starts_on" @apply="applyLoan" />
 
         <form class="grid grid-cols-2 sm:grid-cols-6 gap-2 items-start" @submit.prevent="addItem">
           <div>
