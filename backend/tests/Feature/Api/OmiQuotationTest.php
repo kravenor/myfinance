@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Api;
 
+use App\Models\Account;
 use App\Models\OmiQuotation;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -78,7 +79,7 @@ class OmiQuotationTest extends TestCase
 
         $this->assertSame(3, OmiQuotation::query()->count());
         $this->assertSame('2400.00', OmiQuotation::query()->where('cod_tip', 20)->where('link_zona', 'TO00000037')->value('compr_min'));
-        $this->getJson('/api/omi-quotations')->assertJsonPath('data.0', ['semester' => '2025-01-01', 'comuni' => 2]);
+        $this->getJson('/api/omi-quotations')->assertJsonPath('data.0', ['semester' => '2025-01-01']);
     }
 
     public function test_rejects_files_that_are_not_omi_values(): void
@@ -90,6 +91,47 @@ class OmiQuotationTest extends TestCase
         $this->actingAs($this->user)
             ->post('/api/omi-quotations/import', ['file' => $this->zipWithout()])
             ->assertUnprocessable()->assertJsonValidationErrors('file');
+    }
+
+    public function test_rejects_an_implausible_semester(): void
+    {
+        foreach (['1999/1', '9999/2'] as $semester) {
+            $this->actingAs($this->user)
+                ->post('/api/omi-quotations/import', ['file' => UploadedFile::fake()->createWithContent('v.csv', self::values($semester))])
+                ->assertUnprocessable()->assertJsonValidationErrors('file');
+        }
+        $this->assertSame(0, OmiQuotation::query()->count());
+    }
+
+    public function test_deletes_only_own_semester(): void
+    {
+        $other = User::factory()->create();
+        foreach ([[$this->user, '2024/2'], [$this->user, '2025/1'], [$other, '2025/1']] as [$user, $semester]) {
+            $this->actingAs($user)
+                ->post('/api/omi-quotations/import', ['file' => UploadedFile::fake()->createWithContent('v.csv', self::values($semester))])
+                ->assertCreated();
+        }
+
+        $this->actingAs($this->user)->deleteJson('/api/omi-quotations/2025-01-01')->assertNoContent();
+        $this->getJson('/api/omi-quotations')->assertJsonPath('data', [['semester' => '2024-07-01']]);
+        $this->actingAs($other)->getJson('/api/omi-quotations')->assertJsonPath('data', [['semester' => '2025-01-01']]);
+    }
+
+    public function test_property_stays_editable_after_deleting_its_semesters(): void
+    {
+        $this->actingAs($this->user)
+            ->post('/api/omi-quotations/import', ['file' => UploadedFile::fake()->createWithContent('v.csv', self::values())])
+            ->assertCreated();
+        $account = Account::factory()->for($this->user)->create(['type' => 'investment', 'currency' => 'EUR']);
+        $zone = ['omi_zone' => 'TO00000037', 'omi_type' => 20, 'omi_state' => 'NORMALE'];
+        $id = $this->postJson('/api/investment-holdings', [
+            'account_id' => $account->id, 'name' => 'Casa', 'asset_type' => 'real_estate', 'quantity' => 1, 'avg_cost' => 1, ...$zone,
+        ])->assertCreated()->json('data.id');
+
+        $this->deleteJson('/api/omi-quotations/2025-07-01')->assertNoContent();
+
+        $this->putJson("/api/investment-holdings/{$id}", ['name' => 'Casa mia', ...$zone])->assertOk();
+        $this->putJson("/api/investment-holdings/{$id}", [...$zone, 'omi_zone' => 'VE00000001'])->assertUnprocessable();
     }
 
     private function zipWithout(): UploadedFile

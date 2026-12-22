@@ -25,6 +25,9 @@ class OmiImportService
 
     private const CHUNK = 1000;
 
+    /** Primo anno della banca dati OMI. */
+    private const FIRST_YEAR = 2002;
+
     /**
      * @return array{semester: string, rows: int, comuni: int}
      */
@@ -42,7 +45,7 @@ class OmiImportService
         DB::transaction(function () use ($values, $descriptions, $userId, &$semester, &$rows, &$comuni, &$chunk) {
             foreach ($this->records($values, $semester) as $record) {
                 if ($semester === null) {
-                    break; // didascalia senza «Semestre AAAA/N»: non è un file OMI
+                    break; // didascalia senza un «Semestre AAAA/N» plausibile: non è un file OMI
                 }
 
                 $min = $this->number($record['Compr_min'] ?? '');
@@ -157,7 +160,7 @@ class OmiImportService
         rewind($stream);
 
         $caption = (string) fgets($stream);
-        if (preg_match('/Semestre\s+(\d{4})\/([12])/i', $caption, $m) === 1) {
+        if (preg_match('/Semestre\s+(\d{4})\/([12])/i', $caption, $m) === 1 && $m[1] >= self::FIRST_YEAR && $m[1] <= now()->year) {
             $semester = $m[1].($m[2] === '1' ? '-01-01' : '-07-01');
         }
 

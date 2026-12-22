@@ -187,30 +187,58 @@ class InvestmentHolding extends Model
     }
 
     /**
-     * Valore indicizzato al $at: l'ancora × indice($at) / indice(data dell'ancora). L'ancora
-     * è la valutazione manuale (`last_price` a `last_price_at`) se non è successiva a $at,
-     * altrimenti il costo ($cost al $costAt, il primo movimento). A differenza delle quote,
-     * qui `last_price` vale anche nel passato: è una stima datata, non un prezzo di oggi.
-     * Null se manca l'indice per una delle due date (serie non ancora scaricata).
+     * Valore indicizzato al $at. Con una valutazione manuale non successiva a $at è
+     * `last_price` × indice($at) / indice(`last_price_at`): a differenza delle quote vale
+     * anche nel passato, perché è una stima datata. Altrimenti si rivaluta il costo, ogni
+     * acquisto dalla propria data; le vendite riducono in proporzione tutti gli acquisti,
+     * come nel costo medio. Null se manca l'indice per una delle date.
      *
      * @param  SupportCollection<int, InstrumentPrice>  $index  ordinato per as_of
+     * @param  iterable<InvestmentTransaction>  $movements  ordinati per data
      */
-    public function indexedPrice(SupportCollection $index, Carbon $at, float $cost, ?Carbon $costAt): ?float
+    public function indexedPrice(SupportCollection $index, Carbon $at, iterable $movements): ?float
     {
-        [$anchor, $anchorAt] = $this->last_price !== null && $this->last_price_at?->lte($at)
-            ? [(float) $this->last_price, $this->last_price_at]
-            : [$cost, $costAt];
-
-        if ($anchorAt === null) {
+        $current = $this->indexAt($index, $at);
+        if ($current === null) {
             return null;
         }
 
-        $from = $index->last(fn (InstrumentPrice $p) => $p->as_of->lte($anchorAt));
-        $to = $index->last(fn (InstrumentPrice $p) => $p->as_of->lte($at));
+        if ($this->last_price !== null && $this->last_price_at?->lte($at)) {
+            $base = $this->indexAt($index, $this->last_price_at);
 
-        return $from && $to && (float) $from->price > 0
-            ? $anchor * (float) $to->price / (float) $from->price
-            : null;
+            return $base !== null ? (float) $this->last_price * $current / $base : null;
+        }
+
+        $quantity = 0.0;
+        $units = 0.0; // costo di ogni acquisto diviso per l'indice alla sua data
+        foreach ($movements as $movement) {
+            if ($movement->occurred_at->gt($at)) {
+                break;
+            }
+
+            $moved = (float) $movement->quantity;
+            if ($movement->side === 'buy') {
+                $base = $this->indexAt($index, $movement->occurred_at);
+                if ($base === null) {
+                    return null;
+                }
+                $quantity += $moved;
+                $units += $movement->cashFlow() / $base;
+            } elseif ($movement->side === 'sell' && $quantity > 0) {
+                $units *= max(0.0, 1 - $moved / $quantity);
+                $quantity -= $moved;
+            }
+        }
+
+        return $quantity > 1e-8 ? $units * $current / $quantity : null;
+    }
+
+    /** @param  SupportCollection<int, InstrumentPrice>  $index */
+    private function indexAt(SupportCollection $index, Carbon $at): ?float
+    {
+        $value = (float) $index->last(fn (InstrumentPrice $p) => $p->as_of->lte($at))?->price;
+
+        return $value > 0 ? $value : null;
     }
 
     /**
@@ -250,13 +278,13 @@ class InvestmentHolding extends Model
         return $this->belongsTo(Account::class);
     }
 
-    /** Registro dei movimenti da cui è derivata la posizione. */
     /** Quotazione più recente della zona OMI scelta, per mostrarne comune e nome. */
     public function omiZone(): HasOne
     {
         return $this->hasOne(OmiQuotation::class, 'link_zona', 'omi_zone')->latestOfMany('semester');
     }
 
+    /** Registro dei movimenti da cui è derivata la posizione. */
     public function transactions(): HasMany
     {
         return $this->hasMany(InvestmentTransaction::class);

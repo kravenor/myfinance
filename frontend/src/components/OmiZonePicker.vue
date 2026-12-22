@@ -2,6 +2,7 @@
 import axios from 'axios'
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, ensureCsrf } from '@/lib/api'
+import { confirmAction } from '@/composables/useConfirm'
 import type { OmiImportResult, OmiSemester, OmiState, OmiZone } from '@/types/api'
 
 // Zona OMI di un immobile: le quotazioni le carica l'utente (il file dell'Agenzia delle
@@ -16,7 +17,8 @@ const zones = ref<OmiZone[]>([])
 const searching = ref(false)
 const uploading = ref(false)
 const uploadMessage = ref('')
-const uploadError = ref('')
+const uploadErrors = ref<string[]>([])
+const progress = ref('')
 
 const selected = computed(() => zones.value.find((z) => z.link_zona === zone.value) ?? null)
 const typeKey = computed({
@@ -84,27 +86,58 @@ watch(selected, (z) => {
   typeKey.value = preferred ? `${preferred.cod_tip}|${preferred.stato}` : ''
 })
 
+async function refresh() {
+  await Promise.all([loadSemesters(), loadDetail()])
+  if (query.value.trim().length >= 2) await search({ q: query.value.trim() })
+}
+
+// Un semestre per file: si inviano in fila, così un file sbagliato non blocca gli altri.
 async function onFile(e: Event) {
   const input = e.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
+  const files = [...(input.files ?? [])]
+  if (!files.length) return
   uploading.value = true
   uploadMessage.value = ''
-  uploadError.value = ''
+  uploadErrors.value = []
+  const done: OmiImportResult[] = []
   try {
     await ensureCsrf()
-    const form = new FormData()
-    form.append('file', file)
-    const { data } = await api.post<{ data: OmiImportResult }>('/omi-quotations/import', form)
-    uploadMessage.value = `${semesterLabel(data.data.semester)} caricato: ${data.data.rows} quotazioni di ${data.data.comuni} comuni.`
-    await loadSemesters()
-    await loadDetail()
-    if (query.value.trim().length >= 2) await search({ q: query.value.trim() })
-  } catch (err) {
-    uploadError.value = (axios.isAxiosError(err) && err.response?.data?.errors?.file?.[0]) || 'Caricamento non riuscito.'
+    for (const [i, file] of files.entries()) {
+      progress.value = files.length > 1 ? ` ${i + 1} di ${files.length}` : ''
+      const form = new FormData()
+      form.append('file', file)
+      try {
+        done.push((await api.post<{ data: OmiImportResult }>('/omi-quotations/import', form)).data.data)
+      } catch (err) {
+        const reason = (axios.isAxiosError(err) && err.response?.data?.errors?.file?.[0]) || 'Caricamento non riuscito.'
+        uploadErrors.value.push(`${file.name}: ${reason}`)
+      }
+    }
+    if (done.length === 1) {
+      uploadMessage.value = `${semesterLabel(done[0].semester)} caricato: ${done[0].rows} quotazioni di ${done[0].comuni} comuni.`
+    } else if (done.length) {
+      uploadMessage.value = `${done.length} file caricati: ${[...new Set(done.map((d) => d.semester))].sort().map(semesterLabel).join(', ')}.`
+    }
+    if (done.length) await refresh()
+  } catch {
+    uploadErrors.value.push('Aggiornamento non riuscito: ricarica la pagina.')
   } finally {
     uploading.value = false
+    progress.value = ''
     input.value = ''
+  }
+}
+
+async function removeSemester(semester: string) {
+  const detail = "Gli immobili collegati useranno gli altri semestri o l'indice ISTAT. Puoi ricaricare il file quando vuoi."
+  if (!(await confirmAction(`Eliminare le quotazioni OMI di ${semesterLabel(semester)}?`, { detail }))) return
+  uploadMessage.value = ''
+  uploadErrors.value = []
+  try {
+    await api.delete(`/omi-quotations/${semester}`)
+    await refresh()
+  } catch {
+    uploadErrors.value.push('Eliminazione non riuscita.')
   }
 }
 
@@ -160,21 +193,39 @@ onMounted(async () => {
       </div>
       <p class="field-hint">
         Con la zona il valore segue le quotazioni OMI del quartiere, semestre per semestre; prima e dopo i semestri caricati segue l'indice ISTAT.
-        Caricati: {{ semesters.map((s) => semesterLabel(s.semester)).join(', ') }}.
       </p>
+      <details class="text-sm">
+        <summary class="cursor-pointer text-slate-600">Semestri caricati ({{ semesters.length }})</summary>
+        <ul class="mt-2 flex flex-wrap gap-2">
+          <li v-for="s in semesters" :key="s.semester" class="flex items-center gap-1 rounded-sm bg-slate-50 pl-2">
+            {{ semesterLabel(s.semester) }}
+            <button
+              type="button"
+              class="px-2 py-1 text-slate-500 hover:text-danger-600"
+              :disabled="uploading"
+              :aria-label="`Elimina ${semesterLabel(s.semester)}`"
+              @click="removeSemester(s.semester)"
+            >
+              ×
+            </button>
+          </li>
+        </ul>
+      </details>
     </template>
     <p v-else-if="semesters" class="field-hint">
       Per seguire il tuo quartiere invece della media del territorio carica le quotazioni OMI: su agenziaentrate.gov.it, «Forniture dati OMI» →
-      «Quotazioni immobiliari» (serve SPID), scarica il semestre del tuo comune e caricalo qui così com'è. Più semestri carichi, più lo storico è preciso.
+      «Quotazioni immobiliari» (serve SPID), scarica i semestri del tuo comune e caricali qui così come sono, anche tutti insieme. Più semestri carichi, più lo storico è preciso.
     </p>
 
     <div class="flex flex-wrap items-center gap-3 text-sm">
       <label class="btn-secondary cursor-pointer" :class="{ 'opacity-50 pointer-events-none': uploading }">
-        {{ uploading ? 'Caricamento…' : semesters?.length ? 'Carica un altro semestre' : 'Carica file OMI' }}
-        <input type="file" accept=".zip,.csv" class="sr-only" :disabled="uploading" @change="onFile" />
+        {{ uploading ? `Caricamento${progress}…` : semesters?.length ? 'Carica altri semestri' : 'Carica file OMI' }}
+        <input type="file" accept=".zip,.csv" multiple class="sr-only" :disabled="uploading" @change="onFile" />
       </label>
       <span v-if="uploadMessage" class="text-income-700" role="status">{{ uploadMessage }}</span>
-      <span v-if="uploadError" class="text-danger-600" role="alert">{{ uploadError }}</span>
     </div>
+    <ul v-if="uploadErrors.length" class="text-sm text-danger-600" role="alert">
+      <li v-for="error in uploadErrors" :key="error">{{ error }}</li>
+    </ul>
   </fieldset>
 </template>

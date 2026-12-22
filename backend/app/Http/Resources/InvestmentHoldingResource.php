@@ -31,6 +31,7 @@ class InvestmentHoldingResource extends JsonResource
             'omi_zone_label' => $this->omi_zone ? $this->whenLoaded('omiZone', fn () => $this->omiZone ? trim("{$this->omiZone->comune} {$this->omiZone->zona} {$this->omiZone->zona_descr}") : null) : null,
             'surface_sqm' => $this->surface_sqm,
             // Superficie × €/m² OMI dell'ultimo semestre di zona: solo un confronto, il valore non ne dipende.
+            // Le quotazioni OMI sono in euro: per un immobile in altra valuta non si mostra.
             'omi_comparison' => $this->omiComparison(),
             'isin' => $this->isin,
             'asset_type' => $this->asset_type,
@@ -65,7 +66,7 @@ class InvestmentHoldingResource extends JsonResource
     private function omiComparison(): ?array
     {
         $reference = $this->omiReference();
-        if ($reference === null || $this->surface_sqm === null) {
+        if ($reference === null || $this->surface_sqm === null || $this->currency !== 'EUR') {
             return null;
         }
 

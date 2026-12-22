@@ -76,7 +76,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('investments/history', [InvestmentController::class, 'history'])->name('investments.history');
     Route::post('investments/refresh-prices', [InvestmentController::class, 'refreshPrices'])->middleware('throttle:2,1,prices-refresh')->name('investments.refresh-prices');
     Route::get('omi-quotations', [OmiQuotationController::class, 'index'])->name('omi-quotations.index');
-    Route::post('omi-quotations/import', [OmiQuotationController::class, 'import'])->middleware('throttle:10,1')->name('omi-quotations.import');
+    Route::post('omi-quotations/import', [OmiQuotationController::class, 'import'])->middleware('throttle:60,1,omi-import')->name('omi-quotations.import');
+    Route::delete('omi-quotations/{semester}', [OmiQuotationController::class, 'destroy'])->where('semester', '\d{4}-(01|07)-01')->name('omi-quotations.destroy');
     Route::get('omi-quotations/zones', [OmiQuotationController::class, 'zones'])->name('omi-quotations.zones');
     Route::apiResource('investment-holdings', InvestmentHoldingController::class)
         ->parameter('investment-holdings', 'investment_holding');

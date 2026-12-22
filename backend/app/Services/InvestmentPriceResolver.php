@@ -26,32 +26,30 @@ class InvestmentPriceResolver
     ) {}
 
     /**
+     * Ultime serie caricate, riusate finché gli holding sono gli stessi: i report
+     * chiamano hydrate() una volta per mese con le stesse posizioni.
+     *
+     * @var array{0: string, 1: Collection<array-key, mixed>, 2: Collection<int, Collection<int, OmiQuotation>>, 3: Collection<int, Collection<int, InstrumentPrice>>}|null
+     */
+    private ?array $series = null;
+
+    /**
      * Imposta su ogni holding la quotazione automatica più recente con
      * `as_of <= $asOf` (default: oggi), convertita nella valuta dell'holding.
      *
      * @param  Collection<int, InvestmentHolding>  $holdings
+     * @param  Collection<int|string, mixed>|null  $movements  per id di holding e ordinati per data, se il chiamante li ha già
      */
-    public function hydrate(Collection $holdings, ?Carbon $asOf = null): void
+    public function hydrate(Collection $holdings, ?Carbon $asOf = null, ?Collection $movements = null): void
     {
         $asOf ??= Carbon::now();
 
-        $symbols = $holdings->pluck('symbol')->filter()->unique()->values();
-        if ($symbols->isEmpty()) {
+        if ($holdings->pluck('symbol')->filter()->isEmpty()) {
             return;
         }
 
-        // ponytail: carica tutte le quote dei symbol e tiene la più recente <= asOf.
-        // Ok per poche decine di symbol; con storico ampio passare a una subquery MAX(as_of).
-        // Anche le quote successive ad asOf: l'indice degli immobili si raccorda sulla serie intera.
-        $quotesBySymbol = InstrumentPrice::query()
-            ->whereIn('symbol', $symbols)
-            ->orderBy('as_of')
-            ->get()
-            ->groupBy(fn (InstrumentPrice $p) => InstrumentPrice::key($p->provider, $p->symbol));
-
-        $omi = $this->realEstateIndex->omiQuotations($holdings);
-        $indexes = $this->realEstateIndex->series($holdings, $quotesBySymbol, $omi);
-        $firstMovementAt = $this->firstMovementDates($holdings->filter->isIndexed());
+        [, $quotesBySymbol, $omi, $indexes] = $this->seriesFor($holdings);
+        $movements ??= $this->movements($holdings->filter->isIndexed());
 
         foreach ($holdings as $holding) {
             // Riferimento per il confronto con la superficie: la media OMI di zona al semestre di asOf.
@@ -69,7 +67,7 @@ class InvestmentPriceResolver
             }
 
             if ($holding->isIndexed()) {
-                $price = $holding->indexedPrice($quotes, $asOf, (float) $holding->avg_cost, $firstMovementAt[$holding->id] ?? null);
+                $price = $holding->indexedPrice($quotes, $asOf, $movements[$holding->id] ?? []);
                 if ($price !== null) {
                     $holding->usingResolvedPrice($price, $quote->as_of->toDateString(), $quote->provider);
                 }
@@ -90,13 +88,37 @@ class InvestmentPriceResolver
     }
 
     /**
-     * Data del primo movimento per holding, ancora del costo negli holding indicizzati.
+     * @param  Collection<int, InvestmentHolding>  $holdings
+     * @return array{0: string, 1: Collection<array-key, mixed>, 2: Collection<int, Collection<int, OmiQuotation>>, 3: Collection<int, Collection<int, InstrumentPrice>>}
+     */
+    private function seriesFor(Collection $holdings): array
+    {
+        $key = $holdings->map(fn (InvestmentHolding $h) => implode('|', [$h->id, $h->asset_type, $h->symbol, $h->omi_zone, $h->omi_type, $h->omi_state]))->implode(';');
+        if ($this->series !== null && $this->series[0] === $key) {
+            return $this->series;
+        }
+
+        // ponytail: carica tutte le quote dei symbol e tiene la più recente <= asOf.
+        // Ok per poche decine di symbol; con storico ampio passare a una subquery MAX(as_of).
+        // Anche le quote successive ad asOf: l'indice degli immobili si raccorda sulla serie intera.
+        $quotes = InstrumentPrice::query()
+            ->whereIn('symbol', $holdings->pluck('symbol')->filter()->unique()->values())
+            ->orderBy('as_of')
+            ->get()
+            ->groupBy(fn (InstrumentPrice $p) => InstrumentPrice::key($p->provider, $p->symbol));
+        $omi = $this->realEstateIndex->omiQuotations($holdings);
+
+        return $this->series = [$key, $quotes, $omi, $this->realEstateIndex->series($holdings, $quotes, $omi)];
+    }
+
+    /**
+     * Movimenti degli holding indicizzati, il cui costo si rivaluta acquisto per acquisto.
      * Senza scope utente: gli id arrivano dalla collection già filtrata dal chiamante.
      *
      * @param  Collection<int, InvestmentHolding>  $holdings
-     * @return Collection<int, Carbon>
+     * @return Collection<int|string, mixed>
      */
-    private function firstMovementDates(Collection $holdings): Collection
+    private function movements(Collection $holdings): Collection
     {
         if ($holdings->isEmpty()) {
             return collect();
@@ -104,10 +126,10 @@ class InvestmentPriceResolver
 
         return InvestmentTransaction::withoutGlobalScopes()
             ->whereIn('investment_holding_id', $holdings->pluck('id'))
-            ->groupBy('investment_holding_id')
-            ->selectRaw('investment_holding_id, MIN(occurred_at) as first_at')
-            ->pluck('first_at', 'investment_holding_id')
-            ->map(fn (string $at) => Carbon::parse($at));
+            ->orderBy('occurred_at')
+            ->orderBy('id')
+            ->get()
+            ->groupBy('investment_holding_id');
     }
 
     /**

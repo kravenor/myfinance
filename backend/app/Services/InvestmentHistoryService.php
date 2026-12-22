@@ -127,7 +127,7 @@ class InvestmentHistoryService
                 }
 
                 $avgCost = $costBasis[$id] / $quantity[$id];
-                $price = $this->priceAt($quotes, $indexes, $holding, $at, $avgCost, $movements[$id]->first()->occurred_at) ?? $avgCost;
+                $price = $this->priceAt($quotes, $indexes, $holding, $at, $movements[$id]) ?? $avgCost;
 
                 $marketValue += $this->converter->convert(
                     $quantity[$id] * $price,
@@ -274,10 +274,10 @@ class InvestmentHistoryService
      * Per gli immobili è il valore indicizzato sulla serie di RealEstateIndex ($indexes),
      * vedi InvestmentHolding::indexedPrice().
      */
-    private function priceAt($quotes, Collection $indexes, InvestmentHolding $holding, Carbon $at, float $avgCost, Carbon $firstMovementAt): ?float
+    private function priceAt($quotes, Collection $indexes, InvestmentHolding $holding, Carbon $at, Collection $movements): ?float
     {
         if ($holding->isIndexed()) {
-            return $holding->indexedPrice($indexes[$holding->id], $at, $avgCost, $firstMovementAt);
+            return $holding->indexedPrice($indexes[$holding->id], $at, $movements);
         }
 
         if (! $holding->symbol) {

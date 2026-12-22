@@ -245,10 +245,10 @@ export interface OmiZone {
 }
 export interface OmiSemester {
   semester: string
-  comuni: number
 }
 export interface OmiImportResult extends OmiSemester {
   rows: number
+  comuni: number
 }
 
 export interface InvestmentHistoryPoint {

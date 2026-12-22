@@ -7,6 +7,7 @@ use App\Models\OmiQuotation;
 use App\Services\OmiImportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Collection;
 
 /**
@@ -15,17 +16,17 @@ use Illuminate\Support\Collection;
  */
 class OmiQuotationController extends Controller
 {
-    /** Semestri caricati, dal più recente, con il numero di comuni. */
+    /** Semestri caricati, dal più recente. */
     public function index(): JsonResponse
     {
         $this->authorize('viewAny', InvestmentHolding::class);
 
         $semesters = OmiQuotation::query()
-            ->selectRaw('semester, COUNT(DISTINCT comune) as comuni')
-            ->groupBy('semester')
+            ->select('semester')
+            ->distinct()
             ->orderByDesc('semester')
             ->get()
-            ->map(fn (OmiQuotation $q) => ['semester' => $q->semester->toDateString(), 'comuni' => (int) $q->getAttribute('comuni')]);
+            ->map(fn (OmiQuotation $q) => ['semester' => $q->semester->toDateString()]);
 
         return response()->json(['data' => $semesters]);
     }
@@ -40,6 +41,16 @@ class OmiQuotationController extends Controller
         ]);
 
         return response()->json(['data' => $importer->import($request->file('file'))], 201);
+    }
+
+    /** Elimina un semestre caricato; gli immobili collegati proseguono con gli altri o con l'ISTAT. */
+    public function destroy(string $semester): Response
+    {
+        $this->authorize('create', InvestmentHolding::class);
+
+        OmiQuotation::query()->where('semester', $semester)->delete();
+
+        return response()->noContent();
     }
 
     /**

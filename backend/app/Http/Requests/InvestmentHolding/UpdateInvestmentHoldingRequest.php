@@ -39,7 +39,11 @@ class UpdateInvestmentHoldingRequest extends FormRequest
                 [Rule::in(config('finance.prices.istat.areas'))],
             )],
             // Zona OMI caricata dall'utente (solo immobili): tipologia e stato vanno con la zona.
-            'omi_zone' => ['sometimes', 'nullable', 'string', 'max:16', Rule::exists('omi_quotations', 'link_zona')->where('user_id', $this->user()->id)],
+            // Quella già salvata resta valida anche se i suoi semestri sono stati eliminati.
+            'omi_zone' => ['sometimes', 'nullable', 'string', 'max:16', Rule::when(
+                $this->input('omi_zone') !== $this->route('investment_holding')?->omi_zone,
+                [Rule::exists('omi_quotations', 'link_zona')->where('user_id', $this->user()->id)],
+            )],
             'omi_type' => ['sometimes', 'nullable', 'required_with:omi_zone', 'integer', 'min:1', 'max:65535'],
             'omi_state' => ['sometimes', 'nullable', 'required_with:omi_zone', Rule::in(OmiQuotation::STATES)],
             'surface_sqm' => ['sometimes', 'nullable', 'numeric', 'min:1', 'max:999999'],

@@ -9,6 +9,7 @@ use App\Models\OmiQuotation;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class RealEstateTest extends TestCase
@@ -70,6 +71,45 @@ class RealEstateTest extends TestCase
             ->assertJsonPath('data.effective_price', '220000.00')
             ->assertJsonPath('data.price_source', 'auto')
             ->assertJsonPath('data.price_as_of', '2026-04-01');
+    }
+
+    public function test_each_purchase_is_indexed_from_its_own_date(): void
+    {
+        $holding = $this->createProperty(['quantity' => 0.5, 'avg_cost' => 200000, 'opened_at' => '2024-05-20']);
+        $this->index('IT', '2024-04-01', 100);
+        $this->index('IT', '2025-04-01', 125);
+        $this->index('IT', '2026-04-01', 150);
+        $this->postJson("/api/investment-holdings/{$holding->id}/transactions", [
+            'side' => 'buy', 'occurred_at' => '2025-05-20', 'quantity' => 0.5, 'price' => 250000,
+        ])->assertCreated();
+
+        // 100.000 × 150/100 + 125.000 × 150/125
+        $this->getJson("/api/investment-holdings/{$holding->id}")->assertJsonPath('data.market_value', '300000.00');
+
+        $points = collect($this->getJson('/api/investments/history')->assertOk()->json('points'))->keyBy('month');
+        $this->assertSame('100000.00', $points['2025-03']['market_value']);
+        $this->assertSame('250000.00', $points['2025-06']['market_value']);
+
+        // Una vendita riduce in proporzione tutti gli acquisti: il valore unitario non cambia.
+        $this->postJson("/api/investment-holdings/{$holding->id}/transactions", [
+            'side' => 'sell', 'occurred_at' => '2026-05-20', 'quantity' => 0.5, 'price' => 310000,
+        ])->assertCreated();
+        $this->getJson("/api/investment-holdings/{$holding->id}")->assertJsonPath('data.market_value', '150000.00');
+    }
+
+    public function test_net_worth_report_loads_the_index_once(): void
+    {
+        $this->createProperty();
+        $this->index('IT', '2024-04-01', 100);
+        $this->index('IT', '2025-04-01', 110);
+
+        DB::enableQueryLog();
+        $points = collect($this->getJson('/api/reports/net-worth?from=2025-01-01&to=2025-06-30')->assertOk()->json('data'))->keyBy('period');
+        $loads = collect(DB::getQueryLog())->filter(fn (array $q) => str_contains($q['query'], 'instrument_prices'));
+
+        $this->assertCount(1, $loads);
+        $this->assertSame('200000.00', $points['2025-03']['net_worth']);
+        $this->assertSame('220000.00', $points['2025-05']['net_worth']);
     }
 
     public function test_manual_valuation_is_indexed_from_its_own_date(): void
@@ -212,6 +252,10 @@ class RealEstateTest extends TestCase
 
         $withoutSurface = $this->createProperty($this->zone());
         $this->getJson("/api/investment-holdings/{$withoutSurface->id}")->assertJsonPath('data.omi_comparison', null);
+
+        // Quotazioni OMI in euro: con un'altra valuta il confronto non avrebbe senso.
+        $dollars = $this->createProperty([...$this->zone(), 'surface_sqm' => 80, 'currency' => 'USD']);
+        $this->getJson("/api/investment-holdings/{$dollars->id}")->assertJsonPath('data.omi_comparison', null);
 
         $this->putJson("/api/investment-holdings/{$withoutZone->id}", ['asset_type' => 'other', 'symbol' => null])->assertOk();
         $this->assertNull($withoutZone->fresh()->surface_sqm);
