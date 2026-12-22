@@ -155,6 +155,87 @@ class ReportService
     }
 
     /**
+     * Tabella categorie × mesi di tutte le categorie del tipo, raggruppate sotto la principale.
+     * Le transazioni assegnate direttamente a una principale che ha sottocategorie finiscono
+     * nella riga figlia «Altro»; quelle senza categoria in un gruppo con `category_id` null.
+     *
+     * @return array<string, mixed>
+     */
+    public function categoryMatrix(Carbon $from, Carbon $to, string $type): array
+    {
+        $periods = array_keys($this->monthBuckets($from, $to));
+        $empty = array_fill_keys($periods, 0.0);
+
+        $cells = [];
+        $transactions = Transaction::query()
+            ->where('type', $type)
+            ->whereBetween('occurred_at', [$from->toDateString(), $to->toDateString()])
+            ->get(['category_id', 'amount', 'currency', 'occurred_at']);
+        foreach ($transactions as $t) {
+            $key = FinancialMonth::key($t->occurred_at);
+            if (isset($empty[$key])) {
+                $cid = (int) $t->category_id;
+                $cells[$cid] ??= $empty;
+                $cells[$cid][$key] += $this->toBase($t);
+            }
+        }
+
+        $categories = Category::query()->whereIn('id', array_keys($cells))->get(['id', 'name', 'color', 'parent_id'])->keyBy('id');
+        $parentIds = $categories->pluck('parent_id')->filter()->unique()->diff($categories->keys());
+        $categories = $categories->union(Category::query()->whereIn('id', $parentIds)->get(['id', 'name', 'color', 'parent_id'])->keyBy('id'));
+
+        $groups = [];
+        foreach ($cells as $cid => $values) {
+            $groupId = (int) ($categories->get($cid)->parent_id ?? $cid);
+            $groups[$groupId]['own'] ??= $empty;
+            if ($groupId === $cid) {
+                $groups[$groupId]['own'] = $values;
+            } else {
+                $groups[$groupId]['children'][$cid] = $values;
+            }
+        }
+
+        $row = fn (?int $id, string $name, ?string $color, array $values) => [
+            'category_id' => $id,
+            'category_name' => $name,
+            'category_color' => $color,
+            'values' => array_map(fn (float $v) => $this->fmt($v), array_values($values)),
+            'total' => $this->fmt(array_sum($values)),
+        ];
+        $byTotal = fn (array $a, array $b) => (float) $b['total'] <=> (float) $a['total'];
+
+        $columns = $empty;
+        $rows = [];
+        foreach ($groups as $gid => $group) {
+            $category = $categories->get($gid);
+            $children = [];
+            $sum = $group['own'];
+            foreach ($group['children'] ?? [] as $cid => $values) {
+                $children[] = $row($cid, $categories->get($cid)->name ?? '—', $categories->get($cid)?->color, $values);
+                foreach ($values as $key => $v) {
+                    $sum[$key] += $v;
+                }
+            }
+            usort($children, $byTotal);
+            if ($children !== [] && array_sum($group['own']) != 0.0) {
+                $children[] = $row($gid, 'Altro', $category?->color, $group['own']);
+            }
+            foreach ($sum as $key => $v) {
+                $columns[$key] += $v;
+            }
+            $rows[] = $row($gid ?: null, $gid ? ($category->name ?? '—') : 'Senza categoria', $category?->color, $sum) + ['children' => $children];
+        }
+        usort($rows, $byTotal);
+
+        return [
+            'periods' => $periods,
+            'rows' => $rows,
+            'totals' => array_map(fn (float $v) => $this->fmt($v), array_values($columns)),
+            'total' => $this->fmt(array_sum($columns)),
+        ];
+    }
+
+    /**
      * Top N transazioni per importo (convertito in valuta base) nel range.
      *
      * @return array<int, array<string, mixed>>

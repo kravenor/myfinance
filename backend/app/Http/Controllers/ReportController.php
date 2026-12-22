@@ -103,6 +103,18 @@ class ReportController extends Controller
         ]);
     }
 
+    public function categoryMatrix(Request $request): JsonResponse
+    {
+        $request->validate([
+            'type' => ['nullable', 'in:income,expense'],
+        ]);
+        [$from, $to] = $this->range($request, defaultMonths: 12);
+
+        return response()->json([
+            'data' => $this->reports->categoryMatrix($from, $to, $request->string('type', 'expense')->value()),
+        ]);
+    }
+
     public function topTransactions(Request $request): JsonResponse
     {
         $request->validate([

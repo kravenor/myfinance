@@ -17,13 +17,14 @@ import {
 import { api } from '@/lib/api'
 import { formatCurrency } from '@/lib/money'
 import BreakdownList from '@/components/ui/BreakdownList.vue'
+import CategoryMatrixTable from '@/components/CategoryMatrixTable.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
 import { useQueryFilters } from '@/composables/useQueryFilters'
 import { useAuthStore } from '@/stores/auth'
 import { useToastStore } from '@/stores/toast'
 import { EXPENSE_COLOR, INCOME_COLOR, PRIMARY_COLOR, paletteColor } from '@/lib/chartTheme'
-import type { CategoryTotal, NetWorthPoint, TagTotal, TimelinePoint } from '@/types/reports'
+import type { CategoryMatrix, CategoryTotal, NetWorthPoint, TagTotal, TimelinePoint } from '@/types/reports'
 
 ChartJS.register(ArcElement, BarElement, CategoryScale, LinearScale, LineElement, PointElement, Filler, Legend, Tooltip)
 
@@ -184,23 +185,36 @@ onMounted(refresh)
 
 // In stampa il confronto entrate/uscite c'è sempre: fuori da "Andamento" la timeline si carica solo qui.
 const printing = ref(false)
+// Stampa dettagliata: al posto della scheda aperta, uscite ed entrate in tabelle categorie × mesi.
+const detailed = ref(false)
+const matrices = ref<{ expense: CategoryMatrix; income: CategoryMatrix } | null>(null)
 const showComparison = computed(() => tab.value === 'trend' || printing.value)
 const today = toIsoDate(new Date())
 const printChartOptions = { ...chartOptions, animation: false as const }
 
-async function print() {
-  if (tab.value !== 'trend') {
-    const { from, to } = range.value
-    timeline.value = (await api.get<{ data: TimelinePoint[] }>('/reports/timeline', { params: { from, to } })).data.data
-  }
+async function print(withDetail = false) {
+  const params = range.value
+  const matrix = (type: Kind) => api.get<{ data: CategoryMatrix }>('/reports/category-matrix', { params: { ...params, type } })
+  const [t, expense, income] = await Promise.all([
+    tab.value === 'trend' ? null : api.get<{ data: TimelinePoint[] }>('/reports/timeline', { params }),
+    withDetail ? matrix('expense') : null,
+    withDetail ? matrix('income') : null,
+  ])
+  if (t) timeline.value = t.data.data
+  matrices.value = expense && income ? { expense: expense.data.data, income: income.data.data } : null
+  detailed.value = withDetail
   printing.value = true
   await nextTick()
   resizeCharts(true)
   window.addEventListener(
     'afterprint',
-    () => {
+    async () => {
       printing.value = false
-      resizeCharts(false)
+      detailed.value = false
+      // afterprint può arrivare con il layout di stampa ancora attivo (contenitori h-auto alti quanto
+      // il canvas): si misura solo dopo che Vue ha aggiornato il DOM e il browser ha ridisegnato a schermo.
+      await nextTick()
+      requestAnimationFrame(() => resizeCharts(false))
     },
     { once: true },
   )
@@ -210,8 +224,12 @@ async function print() {
 // Su mobile il canvas è largo quanto il telefono: per la stampa lo si ridisegna a misura di foglio.
 function resizeCharts(forPrint: boolean) {
   for (const chart of Object.values(ChartJS.instances)) {
-    if (!forPrint) chart.resize()
-    else if ('type' in chart.config && chart.config.type === 'doughnut') chart.resize(240, 240)
+    if (!forPrint) {
+      // Senza le misure fisse della stampa il contenitore torna a dare lui la misura al canvas.
+      chart.canvas.style.width = ''
+      chart.canvas.style.height = ''
+      chart.resize()
+    } else if ('type' in chart.config && chart.config.type === 'doughnut') chart.resize(240, 240)
     else chart.resize(720, 320)
   }
 }
@@ -241,7 +259,10 @@ function resizeCharts(forPrint: boolean) {
         </p>
       </div>
       <!-- ponytail: stampa del browser («Salva come PDF»); PDF lato server solo se serve allegarlo alle email -->
-      <button type="button" class="btn-secondary" @click="print">Stampa</button>
+      <div class="flex gap-2">
+        <button type="button" class="btn-secondary" @click="print()">Stampa</button>
+        <button type="button" class="btn-secondary" @click="print(true)">Stampa dettagliata</button>
+      </div>
     </div>
 
     <div class="card space-y-3 p-4 print:hidden">
@@ -296,7 +317,11 @@ function resizeCharts(forPrint: boolean) {
         </section>
       </template>
 
-      <section v-if="tab !== 'trend'" class="card p-4 sm:p-5 transition-opacity print:break-inside-avoid" :class="{ 'opacity-60': loading }">
+      <section
+        v-if="tab !== 'trend'"
+        class="card p-4 sm:p-5 transition-opacity print:break-inside-avoid"
+        :class="{ 'opacity-60': loading, 'print:hidden': detailed }"
+      >
         <div class="flex flex-wrap items-baseline justify-between gap-2">
           <h2 class="font-semibold text-slate-900">
             {{ kind === 'income' ? 'Entrate' : 'Uscite' }} per {{ tab === 'tag' ? 'tag' : 'categoria' }}
@@ -324,7 +349,7 @@ function resizeCharts(forPrint: boolean) {
         />
       </section>
 
-      <section v-else class="card p-4 sm:p-5 transition-opacity print:break-inside-avoid" :class="{ 'opacity-60': loading }">
+      <section v-else class="card p-4 sm:p-5 transition-opacity print:break-inside-avoid" :class="{ 'opacity-60': loading, 'print:hidden': detailed }">
         <h2 class="font-semibold text-slate-900">Patrimonio netto</h2>
         <p class="mt-1 text-xs text-slate-500">Somma dei saldi di tutti i conti alla fine di ogni mese.</p>
         <div v-if="netWorth.length" class="mt-4 h-64 sm:h-80 print:h-auto">
@@ -332,6 +357,11 @@ function resizeCharts(forPrint: boolean) {
         </div>
         <EmptyState v-else title="Nessun dato sul patrimonio nel periodo." />
       </section>
+
+      <div v-if="detailed && matrices" class="hidden space-y-6 print:block">
+        <CategoryMatrixTable title="Uscite" :matrix="matrices.expense" :currency="baseCurrency" />
+        <CategoryMatrixTable title="Entrate" :matrix="matrices.income" :currency="baseCurrency" />
+      </div>
     </template>
   </div>
 </template>

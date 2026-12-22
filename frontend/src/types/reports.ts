@@ -174,3 +174,19 @@ export interface BudgetAlert {
   percent: number
   status: 'warning' | 'exceeded'
 }
+
+export interface CategoryMatrixRow {
+  category_id: number | null
+  category_name: string
+  category_color?: string | null
+  values: string[]
+  total: string
+  children?: CategoryMatrixRow[]
+}
+
+export interface CategoryMatrix {
+  periods: string[]
+  rows: CategoryMatrixRow[]
+  totals: string[]
+  total: string
+}
