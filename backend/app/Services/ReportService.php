@@ -614,12 +614,11 @@ class ReportService
         $values = [];
 
         $holdings = InvestmentHolding::query()->whereIn('account_id', $investmentIds)->get();
-        $this->priceResolver->hydrate($holdings, $upTo);
-
         // Nel passato la quantità di oggi non vale: posizione ricostruita dal registro a quella data
         // e, senza quotazione, costo medio di allora (stessa regola di InvestmentHistoryService, ADR 0002 D7).
         $past = $upTo->lt(Carbon::today());
         $movements = $past ? $this->movementsByHolding() : null;
+        $this->priceResolver->hydrate($holdings, $upTo, $movements);
 
         foreach ($holdings as $h) {
             // Holding senza registro (dati non migrati): resta il calcolo sulla quantità corrente.
