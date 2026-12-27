@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatDate, formatMonth } from '@/lib/date'
+import { financialMonthRange, formatDate, formatMonth, todayIso, toIsoDate } from '@/lib/date'
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Bar, Doughnut } from 'vue-chartjs'
@@ -18,7 +18,7 @@ import { TX_TYPE_LABEL } from '@/lib/labels'
 import { formatCurrency } from '@/lib/money'
 import Amount from '@/components/ui/Amount.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
-import type { Paginated, Transaction } from '@/types/api'
+import type { Paginated, RecurringTransaction, Transaction } from '@/types/api'
 import type { BudgetAlert, CategoryTotal, ReportSummary, TimelinePoint } from '@/types/reports'
 
 ChartJS.register(ArcElement, BarElement, CategoryScale, LinearScale, Legend, Tooltip)
@@ -28,7 +28,37 @@ const categories = ref<CategoryTotal[]>([])
 const timeline = ref<TimelinePoint[]>([])
 const alerts = ref<BudgetAlert[]>([])
 const recent = ref<Transaction[]>([])
+const upcoming = ref<RecurringTransaction[]>([])
+const uncategorized = ref(0)
 const loading = ref(true)
+
+const UPCOMING_DAYS = 30
+const month = financialMonthRange()
+const uncategorizedLink = { name: 'transactions', query: { category_id: 'none', ...month } }
+
+function dueSoon(items: RecurringTransaction[]): RecurringTransaction[] {
+  const limit = new Date()
+  limit.setDate(limit.getDate() + UPCOMING_DAYS)
+  const until = toIsoDate(limit)
+  return items
+    .filter((r) => r.next_occurs_on <= until && (!r.ends_on || r.next_run_at <= r.ends_on))
+    .sort((a, b) => a.next_occurs_on.localeCompare(b.next_occurs_on))
+}
+
+const UPCOMING_SHOWN = 5
+
+// Riquadri accessori: se una di queste chiamate fallisce il resto della pagina si vede comunque.
+function loadExtras() {
+  api.get<Paginated<RecurringTransaction>>('/recurring-transactions', { params: { active: 1, per_page: 200 } })
+    .then(({ data }) => (upcoming.value = dueSoon(data.data)))
+    .catch(() => {})
+  api.get<Paginated<Transaction>>('/transactions', { params: { category_id: 'none', ...month, per_page: 1 } })
+    .then(({ data }) => (uncategorized.value = data.meta.total))
+    .catch(() => {})
+}
+
+// Gli archiviati restano nel patrimonio ma non servono nel colpo d'occhio.
+const activeAccounts = computed(() => summary.value?.accounts.filter((a) => !a.is_archived) ?? [])
 
 // La timeline termina sul mese finanziario corrente: il penultimo punto è il mese precedente.
 const previous = computed(() => timeline.value.at(-2) ?? null)
@@ -100,9 +130,10 @@ const chartOptions = computed(() => ({
 const hasActivity = computed(() => timeline.value.some((t) => parseFloat(t.income) || parseFloat(t.expense)))
 
 onMounted(async () => {
+  loadExtras()
   try {
     const [s, c, t, a, r] = await Promise.all([
-      api.get<{ data: ReportSummary }>('/reports/summary'),
+      api.get<{ data: ReportSummary }>('/reports/summary', { params: { as_of: todayIso() } }),
       api.get<{ data: CategoryTotal[] }>('/reports/by-category', { params: { type: 'expense' } }),
       api.get<{ data: TimelinePoint[] }>('/reports/timeline'),
       api.get<{ data: BudgetAlert[] }>('/budgets/alerts'),
@@ -140,7 +171,7 @@ onMounted(async () => {
         <div class="card col-span-2 p-4 sm:p-5 lg:col-span-1">
           <p class="text-sm font-medium text-slate-500">Patrimonio netto</p>
           <Amount class="mt-2 block text-3xl font-semibold tracking-tight" :value="summary.net_worth" :currency="summary.base_currency" />
-          <p class="mt-2 text-xs text-slate-500">Somma dei conti, investimenti al valore di mercato</p>
+          <p class="mt-2 text-xs text-slate-500">A oggi: somma dei conti inclusi nel patrimonio, investimenti al valore di mercato</p>
         </div>
         <div v-for="kpi in kpis" :key="kpi.key" class="card p-4 sm:p-5" :class="{ 'col-span-2 sm:col-span-1': kpi.key === 'net' }">
           <p class="text-sm font-medium text-slate-500">{{ kpi.label }}</p>
@@ -174,6 +205,16 @@ onMounted(async () => {
                 Vedi tutte
               </RouterLink>
             </header>
+            <RouterLink
+              v-if="uncategorized"
+              :to="uncategorizedLink"
+              class="flex items-center justify-between gap-3 border-b border-slate-100 bg-warning-50 px-5 py-2.5 text-sm text-warning-800 hover:bg-warning-100"
+            >
+              <span>
+                {{ uncategorized === 1 ? '1 movimento di questo mese è' : `${uncategorized} movimenti di questo mese sono` }} senza categoria
+              </span>
+              <span class="shrink-0 font-medium">Assegna</span>
+            </RouterLink>
             <ul v-if="recent.length" class="divide-y divide-slate-100">
               <li v-for="tx in recent" :key="tx.id" class="flex items-center gap-3 px-5 py-3">
                 <span
@@ -275,9 +316,15 @@ onMounted(async () => {
                 Gestisci
               </RouterLink>
             </header>
-            <ul v-if="summary.accounts.length" class="divide-y divide-slate-100">
-              <li v-for="acc in summary.accounts" :key="acc.id" class="flex items-center justify-between gap-3 px-5 py-3">
-                <span class="truncate text-sm text-slate-700">{{ acc.name }}</span>
+            <ul v-if="activeAccounts.length" class="divide-y divide-slate-100">
+              <li v-for="acc in activeAccounts" :key="acc.id" class="flex items-center justify-between gap-3 px-5 py-3">
+                <span class="min-w-0">
+                  <RouterLink
+                    :to="{ name: 'transactions', query: { account_id: String(acc.id) } }"
+                    class="block truncate text-sm text-slate-700 hover:text-primary-700"
+                  >{{ acc.name }}</RouterLink>
+                  <span v-if="!acc.include_in_net_worth" class="block text-xs text-slate-500">Fuori dal patrimonio</span>
+                </span>
                 <span class="text-right">
                   <Amount class="block text-sm font-semibold" :value="acc.balance" :currency="acc.currency" />
                   <span v-if="acc.currency !== summary.base_currency" class="num block text-xs text-slate-500">
@@ -290,6 +337,30 @@ onMounted(async () => {
               Nessun conto.
               <RouterLink :to="{ name: 'accounts' }" class="font-medium text-primary-600">Crea il primo</RouterLink>
             </div>
+          </section>
+
+          <section v-if="upcoming.length" class="card">
+            <header class="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-3">
+              <div>
+                <h2 class="font-semibold text-slate-900">In arrivo</h2>
+                <p class="text-xs text-slate-500">La prossima scadenza di ogni ricorrente, entro {{ UPCOMING_DAYS }} giorni</p>
+              </div>
+              <RouterLink :to="{ name: 'recurring' }" class="text-sm font-medium text-primary-600 hover:text-primary-700">Gestisci</RouterLink>
+            </header>
+            <ul class="divide-y divide-slate-100">
+              <li v-for="r in upcoming.slice(0, UPCOMING_SHOWN)" :key="r.id" class="flex items-center justify-between gap-3 px-5 py-3">
+                <span class="min-w-0">
+                  <span class="block truncate text-sm text-slate-700">{{ r.description || TX_TYPE_LABEL[r.type] }}</span>
+                  <span class="block text-xs text-slate-500">{{ formatDate(r.next_occurs_on) }}</span>
+                </span>
+                <Amount class="text-sm font-semibold" :value="r.amount" :currency="r.currency" :type="r.type" />
+              </li>
+              <li v-if="upcoming.length > UPCOMING_SHOWN" class="px-5 py-3 text-sm">
+                <RouterLink :to="{ name: 'recurring' }" class="text-primary-600 hover:text-primary-700">
+                  {{ upcoming.length - UPCOMING_SHOWN === 1 ? "Un'altra in scadenza" : `Altre ${upcoming.length - UPCOMING_SHOWN} in scadenza` }}
+                </RouterLink>
+              </li>
+            </ul>
           </section>
 
           <section class="card p-5">

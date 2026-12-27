@@ -2,12 +2,16 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\Transaction\BulkTransactionRequest;
 use App\Http\Requests\Transaction\StoreTransactionRequest;
 use App\Http\Requests\Transaction\UpdateTransactionRequest;
 use App\Http\Resources\TransactionResource;
 use App\Models\Account;
 use App\Models\Transaction;
+use App\Services\BulkTransactionUpdater;
 use App\Services\CurrencyConverter;
+use App\Services\ReportService;
+use App\Support\TransactionFilter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -23,58 +27,40 @@ class TransactionController extends Controller
     {
         $this->authorize('viewAny', Transaction::class);
 
-        $query = Transaction::query()
+        $query = TransactionFilter::apply(Transaction::query(), $request)
             ->with('tags')
             ->orderByDesc('occurred_at')
             ->orderByDesc('id');
 
-        if ($request->filled('account_id')) {
-            $query->where(function ($q) use ($request) {
-                $accountId = $request->integer('account_id');
-                $q->where('account_id', $accountId)
-                    ->orWhere('transfer_account_id', $accountId);
-            });
-        }
-
-        if ($request->filled('category_id')) {
-            $query->where('category_id', $request->integer('category_id'));
-        }
-
-        if ($request->filled('type')) {
-            $query->where('type', $request->string('type'));
-        }
-
-        if ($request->filled('search')) {
-            $terms = preg_split('/\s+/', trim((string) $request->string('search')));
-
-            $query->where(function ($q) use ($terms) {
-                foreach ($terms as $term) {
-                    if ($term === '') {
-                        continue;
-                    }
-
-                    $like = '%'.addcslashes($term, '%_\\').'%';
-                    $q->where('description', 'like', $like);
-                }
-            });
-        }
-
-        if ($request->filled('from')) {
-            $query->whereDate('occurred_at', '>=', $request->date('from'));
-        }
-
-        if ($request->filled('to')) {
-            $query->whereDate('occurred_at', '<=', $request->date('to'));
-        }
-
-        if ($request->filled('tag_id')) {
-            $tagId = $request->integer('tag_id');
-            $query->whereHas('tags', fn ($q) => $q->where('tags.id', $tagId));
-        }
-
         return TransactionResource::collection(
             $query->paginate($this->perPage($request, 25))
         );
+    }
+
+    /** Totali dell'elenco con gli stessi filtri di index(), su tutte le pagine. */
+    public function summary(Request $request, ReportService $reports): JsonResponse
+    {
+        $this->authorize('viewAny', Transaction::class);
+
+        return response()->json(['data' => $reports->totalsOf(
+            TransactionFilter::apply(Transaction::query(), $request),
+            $request->filled('account_id') ? $request->integer('account_id') : null,
+        )]);
+    }
+
+    /** Stessa modifica su più transazioni: `skipped` conta quelle a cui la categoria non si può applicare. */
+    public function bulk(BulkTransactionRequest $request, BulkTransactionUpdater $updater): JsonResponse
+    {
+        $this->authorize('viewAny', Transaction::class);
+
+        $data = $request->validated();
+        $affected = match ($data['action']) {
+            'categorize' => $updater->categorize($data['ids'], $data['category_id'] ?? null),
+            'add_tags' => $updater->addTags($data['ids'], $data['tag_ids']),
+            default => $updater->delete($data['ids']),
+        };
+
+        return response()->json(['data' => ['affected' => $affected, 'skipped' => count($data['ids']) - $affected]]);
     }
 
     public function store(StoreTransactionRequest $request): JsonResponse

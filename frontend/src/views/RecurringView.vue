@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { formatDate } from '@/lib/date'
+import { formatDate, todayIso } from '@/lib/date'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '@/lib/api'
+import { defaultAccountId, selectableAccounts } from '@/lib/accounts'
 import { useCrud } from '@/composables/useCrud'
 import AppModal from '@/components/ui/AppModal.vue'
 import FormErrors from '@/components/ui/FormErrors.vue'
@@ -37,7 +38,7 @@ const form = ref({
   amount: '',
   cadence: 'monthly' as Cadence,
   interval: 1,
-  starts_on: new Date().toISOString().slice(0, 10),
+  starts_on: todayIso(),
   ends_on: '',
   description: '',
   is_active: true,
@@ -56,7 +57,7 @@ function reset() {
   editing.value = null
   fieldErrors.value = {}
   form.value = {
-    account_id: accounts.value.find((a) => a.is_primary)?.id ?? accounts.value[0]?.id ?? 0,
+    account_id: defaultAccountId(accounts.value),
     category_id: null,
     transfer_account_id: null,
     investment_holding_id: null,
@@ -65,7 +66,7 @@ function reset() {
     amount: '',
     cadence: 'monthly',
     interval: 1,
-    starts_on: new Date().toISOString().slice(0, 10),
+    starts_on: todayIso(),
     ends_on: '',
     description: '',
     is_active: true,
@@ -158,7 +159,7 @@ onMounted(async () => {
   accounts.value = a.data.data
   holdings.value = h.data.data
   categories.value = c.data.data
-  form.value.account_id = accounts.value[0]?.id ?? 0
+  form.value.account_id = defaultAccountId(accounts.value)
   await list()
 })
 </script>
@@ -201,7 +202,7 @@ onMounted(async () => {
           <div>
             <label class="label">Conto</label>
             <select v-model.number="form.account_id" class="input" :class="{ 'input-invalid': fieldErrors.account_id }" aria-describedby="hint-account" required>
-              <option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.name }}{{ a.is_primary ? ' ★' : '' }}</option>
+              <option v-for="a in selectableAccounts(accounts, form.account_id)" :key="a.id" :value="a.id">{{ a.name }}{{ a.is_primary ? ' ★' : '' }}</option>
             </select>
             <p id="hint-account" class="field-hint">L'importo è nella valuta di questo conto.</p>
             <FieldError :errors="fieldErrors" name="account_id" />
@@ -209,7 +210,7 @@ onMounted(async () => {
           <div v-if="form.type === 'transfer'">
             <label class="label">Conto destinazione</label>
             <select v-model.number="form.transfer_account_id" class="input" :class="{ 'input-invalid': fieldErrors.transfer_account_id }" aria-describedby="hint-transfer-account" required>
-              <option v-for="a in accounts.filter((a) => a.id !== form.account_id)" :key="a.id" :value="a.id">
+              <option v-for="a in selectableAccounts(accounts, form.transfer_account_id).filter((a) => a.id !== form.account_id)" :key="a.id" :value="a.id">
                 {{ a.name }}{{ a.is_primary ? ' ★' : '' }}
               </option>
             </select>

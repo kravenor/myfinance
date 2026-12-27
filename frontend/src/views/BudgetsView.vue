@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { financialMonthStart, formatMonth } from '@/lib/date'
+import { financialMonthRange, financialMonthStart, formatMonth, todayIso } from '@/lib/date'
 import { computed, onMounted, ref } from 'vue'
 import { api } from '@/lib/api'
 import { useCrud } from '@/composables/useCrud'
@@ -13,6 +13,8 @@ import FieldError from '@/components/ui/FieldError.vue'
 import Amount from '@/components/ui/Amount.vue'
 import { useFormDirty } from '@/composables/useFormDirty'
 import { formatCurrency } from '@/lib/money'
+import { budgetTotals, daysLeft } from '@/lib/budgets'
+import { categoryOptions as buildCategoryOptions } from '@/lib/categories'
 import { useToastStore } from '@/stores/toast'
 import { useAuthStore } from '@/stores/auth'
 import RowActions from '@/components/ui/RowActions.vue'
@@ -26,7 +28,7 @@ function budgetPeriod(year: number, month: number): string {
 const { items, loading, submitting, fieldErrors, list, create, update, destroy } = useCrud<Budget>('budgets')
 const toast = useToastStore()
 const auth = useAuthStore()
-// Il backend somma le uscite senza conversione: gli importi sono nella valuta dell'utente.
+// Il backend converte lo speso nella valuta dell'utente.
 const currency = computed(() => auth.user?.currency ?? 'EUR')
 // Stessa soglia di allerta di Dashboard e notifiche (Impostazioni).
 const threshold = computed(() => auth.user?.notification_preferences?.budget_threshold ?? 80)
@@ -50,6 +52,39 @@ const filters = computed(() => {
 function shiftPeriod(delta: number) {
   const d = new Date(filters.value.year, filters.value.month - 1 + delta, 1)
   query.value.period = periodKey(d.getFullYear(), d.getMonth() + 1)
+}
+
+// Il giorno 28 cade sempre nel ciclo che inizia in quel mese (month_start_day arriva al massimo a 28).
+const range = computed(() => financialMonthRange(new Date(filters.value.year, filters.value.month - 1, 28)))
+const totals = computed(() => budgetTotals(items.value, categories.value))
+const remainingDays = computed(() => daysLeft(range.value, todayIso()))
+const categoryOptions = computed(() => buildCategoryOptions(categories.value, 'expense'))
+
+const transactionsLink = (b: Budget) => ({
+  name: 'transactions',
+  query: { category_id: String(b.category_id), type: 'expense', ...range.value },
+})
+
+const copying = ref(false)
+async function copyPrevious() {
+  const { year, month } = filters.value
+  const previous = new Date(year, month - 2, 1)
+  copying.value = true
+  try {
+    const { data } = await api.post<{ data: { created: number } }>('/budgets/copy', {
+      from_year: previous.getFullYear(),
+      from_month: previous.getMonth() + 1,
+      to_year: year,
+      to_month: month,
+    })
+    const created = data.data.created
+    const source = budgetPeriod(previous.getFullYear(), previous.getMonth() + 1)
+    if (created === 0) toast.info(`Niente da copiare da ${source}: nessun budget, o le categorie ne hanno già uno.`)
+    else toast.success(created === 1 ? `Copiato 1 budget da ${source}.` : `Copiati ${created} budget da ${source}.`)
+    await refresh()
+  } finally {
+    copying.value = false
+  }
 }
 
 const editing = ref<Budget | null>(null)
@@ -157,9 +192,12 @@ onMounted(async () => {
         <h1 class="text-xl sm:text-2xl font-semibold">Budget</h1>
         <p class="page-desc">Fissa quanto vuoi spendere al massimo per una categoria in un mese e controlla quanto hai già speso.</p>
       </div>
-      <button class="btn-primary" @click="openNew()">
-        Nuovo budget
-      </button>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="btn-secondary" :disabled="copying" @click="copyPrevious()">
+          {{ copying ? 'Copia in corso…' : 'Copia dal mese prima' }}
+        </button>
+        <button type="button" class="btn-primary" @click="openNew()">Nuovo budget</button>
+      </div>
     </div>
 
     <button
@@ -176,6 +214,24 @@ onMounted(async () => {
       <button type="button" class="icon-btn text-2xl leading-none text-slate-600 hover:bg-slate-100 focus:ring-primary-500" aria-label="Mese successivo" @click="shiftPeriod(1)">›</button>
     </div>
 
+    <section v-if="items.length" class="grid grid-cols-2 gap-3 sm:grid-cols-3" :class="{ 'opacity-60': loading }" aria-label="Totali del mese">
+      <div class="card p-3 sm:p-4">
+        <p class="text-xs font-medium text-slate-500">Budget totale</p>
+        <Amount class="mt-1 block text-base font-semibold sm:text-xl" :value="totals.amount" :currency="currency" />
+      </div>
+      <div class="card p-3 sm:p-4">
+        <p class="text-xs font-medium text-slate-500">Speso</p>
+        <Amount class="mt-1 block text-base font-semibold sm:text-xl" :value="totals.spent" :currency="currency" />
+      </div>
+      <div class="card col-span-2 p-3 sm:col-span-1 sm:p-4">
+        <p class="text-xs font-medium text-slate-500">{{ totals.left < 0 ? 'Oltre il budget' : 'Resta' }}</p>
+        <Amount class="mt-1 block text-base font-semibold sm:text-xl" :value="totals.left" :currency="currency" signed />
+        <p v-if="remainingDays && totals.left > 0" class="mt-1 text-xs text-slate-500">
+          {{ formatCurrency(totals.left / remainingDays, currency) }} al giorno per {{ remainingDays === 1 ? "l'ultimo giorno" : `${remainingDays} giorni` }}
+        </p>
+      </div>
+    </section>
+
     <AppModal v-slot="{ close }" v-model="showForm" :dirty="dirty" :title="editing ? 'Modifica budget' : 'Nuovo budget'">
       <form @submit.prevent="onSubmit">
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 px-4 py-4 sm:px-6">
@@ -183,9 +239,9 @@ onMounted(async () => {
           <div>
             <label class="label">Categoria</label>
             <select v-model.number="form.category_id" class="input" :class="{ 'input-invalid': fieldErrors.category_id }" aria-describedby="hint-category" required>
-              <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</option>
+              <option v-for="c in categoryOptions" :key="c.id" :value="c.id">{{ c.label }}</option>
             </select>
-            <p id="hint-category" class="field-hint">Conta solo le uscite registrate su questa categoria, non quelle delle sue sottocategorie.</p>
+            <p id="hint-category" class="field-hint">Conta le uscite di questa categoria e delle sue sottocategorie.</p>
             <FieldError :errors="fieldErrors" name="category_id" />
           </div>
           <div>
@@ -225,7 +281,7 @@ onMounted(async () => {
             <div class="min-w-0">
               <p class="flex min-w-0 items-center gap-1.5 font-medium text-slate-800">
                 <CategoryDot :color="categoryColor(b.category_id)" />
-                <span class="truncate">{{ categoryName(b.category_id) }}</span>
+                <RouterLink :to="transactionsLink(b)" class="truncate hover:text-primary-700">{{ categoryName(b.category_id) }}</RouterLink>
               </p>
               <p class="text-xs text-slate-500 mt-0.5">{{ budgetPeriod(b.year, b.month) }}</p>
             </div>
@@ -248,7 +304,10 @@ onMounted(async () => {
         </li>
         <li v-if="items.length === 0">
           <EmptyState :title="`Nessun budget per ${budgetPeriod(filters.year, filters.month)}.`">
-            <button type="button" class="btn-primary" @click="openNew()">Nuovo budget</button>
+            <div class="flex flex-wrap justify-center gap-2">
+              <button type="button" class="btn-primary" :disabled="copying" @click="copyPrevious()">Copia dal mese prima</button>
+              <button type="button" class="btn-secondary" @click="openNew()">Nuovo budget</button>
+            </div>
           </EmptyState>
         </li>
       </ul>
@@ -270,7 +329,7 @@ onMounted(async () => {
             <td class="font-medium">
               <span class="inline-flex items-center gap-1.5">
                 <CategoryDot :color="categoryColor(b.category_id)" />
-                {{ categoryName(b.category_id) }}
+                <RouterLink :to="transactionsLink(b)" class="hover:text-primary-700" title="Vedi le transazioni">{{ categoryName(b.category_id) }}</RouterLink>
               </span>
             </td>
             <td>{{ budgetPeriod(b.year, b.month) }}</td>
@@ -297,7 +356,10 @@ onMounted(async () => {
           <tr v-if="items.length === 0">
             <td colspan="6" class="whitespace-normal">
               <EmptyState :title="`Nessun budget per ${budgetPeriod(filters.year, filters.month)}.`">
-                <button type="button" class="btn-primary" @click="openNew()">Nuovo budget</button>
+                <div class="flex flex-wrap justify-center gap-2">
+                  <button type="button" class="btn-primary" :disabled="copying" @click="copyPrevious()">Copia dal mese prima</button>
+                  <button type="button" class="btn-secondary" @click="openNew()">Nuovo budget</button>
+                </div>
               </EmptyState>
             </td>
           </tr>

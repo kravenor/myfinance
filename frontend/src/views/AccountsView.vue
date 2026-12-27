@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
 import { useCrud } from '@/composables/useCrud'
 import AppModal from '@/components/ui/AppModal.vue'
@@ -10,13 +11,32 @@ import Amount from '@/components/ui/Amount.vue'
 import { useFormDirty } from '@/composables/useFormDirty'
 import { useToastStore } from '@/stores/toast'
 import RowActions from '@/components/ui/RowActions.vue'
-import { CURRENCIES } from '@/lib/money'
+import AppIcon from '@/components/ui/AppIcon.vue'
+import { CURRENCIES, formatCurrency } from '@/lib/money'
+import { useAuthStore } from '@/stores/auth'
 import { ACCOUNT_TYPE_LABEL } from '@/lib/labels'
-import type { Account, AccountType } from '@/types/api'
+import { api } from '@/lib/api'
+import { todayIso } from '@/lib/date'
+import type { Account, AccountType, Paginated, RecurringTransaction, SavingsGoal } from '@/types/api'
 import { confirmAction } from '@/composables/useConfirm'
 
 const { items, loading, submitting, fieldErrors, list, create, update, destroy } = useCrud<Account>('accounts')
 const toast = useToastStore()
+const auth = useAuthStore()
+const baseCurrency = computed(() => auth.user?.currency ?? 'EUR')
+
+const showArchived = ref(false)
+const archivedCount = computed(() => items.value.filter((a) => a.is_archived).length)
+// Gli archiviati in fondo, solo su richiesta.
+const visible = computed(() => [
+  ...items.value.filter((a) => !a.is_archived),
+  ...(showArchived.value ? items.value.filter((a) => a.is_archived) : []),
+])
+
+const total = computed(() => items.value.reduce((sum, a) => sum + (a.include_in_net_worth ? parseFloat(a.balance_base ?? '0') : 0), 0))
+const archivedInTotal = computed(() => items.value.some((a) => a.is_archived && a.include_in_net_worth && parseFloat(a.balance_base ?? '0')))
+
+const load = () => list({ with_balance: 1, as_of: todayIso(), per_page: 200 })
 
 const types: AccountType[] = ['cash', 'bank', 'card', 'investment', 'other']
 
@@ -28,6 +48,7 @@ const form = ref({
   currency: 'EUR',
   initial_balance: '0.00',
   is_primary: false,
+  include_in_net_worth: true,
   notes: '',
 })
 const dirty = useFormDirty(form, showForm)
@@ -41,6 +62,7 @@ function reset() {
     currency: 'EUR',
     initial_balance: '0.00',
     is_primary: false,
+    include_in_net_worth: true,
     notes: '',
   }
 }
@@ -54,6 +76,7 @@ function startEdit(acc: Account) {
     currency: acc.currency,
     initial_balance: acc.initial_balance,
     is_primary: acc.is_primary ?? false,
+    include_in_net_worth: acc.include_in_net_worth,
     notes: acc.notes ?? '',
   }
   showForm.value = true
@@ -63,10 +86,10 @@ async function onSubmit() {
   try {
     if (editing.value) {
       await update(editing.value.id, form.value)
-      await list()
+      await load()
     } else {
       await create(form.value)
-      await list()
+      await load()
     }
   } catch {
     // 422: riepilogo errori nella modale, i dati inseriti restano.
@@ -80,14 +103,51 @@ async function onSubmit() {
 async function setPrimary(acc: Account) {
   if (acc.is_primary) return
   await update(acc.id, { is_primary: true })
-  await list()
+  await load()
+}
+
+// Le ricorrenti continuerebbero a registrare movimenti sul conto archiviato.
+async function pauseLinked(acc: Account): Promise<boolean> {
+  const [r, g] = await Promise.all([
+    api.get<Paginated<RecurringTransaction>>('/recurring-transactions', { params: { active: 1, per_page: 200 } }),
+    api.get<Paginated<SavingsGoal>>('/savings-goals', { params: { status: 'active', per_page: 200 } }),
+  ])
+  const recurring = r.data.data.filter((x) => x.account_id === acc.id || x.transfer_account_id === acc.id)
+  const goals = g.data.data.filter((x) => x.account_id === acc.id)
+  if (!recurring.length && !goals.length) return true
+
+  const names = (list: (string | null)[]) => list.map((n) => `«${n || 'senza descrizione'}»`).join(', ')
+  const ok = await confirmAction(`Archiviare «${acc.name}»?`, {
+    title: 'Archivia conto',
+    detail: [
+      recurring.length && `Verranno messe in pausa le ricorrenti che lo usano: ${names(recurring.map((x) => x.description))}.`,
+      goals.length && `Restano attivi, e continuano ad avvisarti, gli obiettivi collegati: ${names(goals.map((x) => x.name))}.`,
+    ].filter(Boolean).join(' '),
+    confirmLabel: recurring.length ? 'Archivia e metti in pausa' : 'Archivia',
+    danger: false,
+  })
+  if (ok) await Promise.all(recurring.map((x) => api.patch(`/recurring-transactions/${x.id}`, { is_active: false })))
+  return ok
+}
+
+async function setArchived(acc: Account, archived: boolean) {
+  if (archived && !(await pauseLinked(acc))) return
+  const wasPrimary = acc.is_primary
+  await update(acc.id, { is_archived: archived })
+  await load()
+  const primary = wasPrimary && items.value.find((a) => a.is_primary)
+  toast.success(
+    archived
+      ? `«${acc.name}» archiviato: movimenti e saldo restano nei report.${primary ? ` Il conto principale ora è «${primary.name}».` : ''}`
+      : `«${acc.name}» di nuovo attivo. Le ricorrenti in pausa si riattivano da Ricorrenti.`,
+  )
 }
 
 async function onDelete(acc: Account) {
   if (
     !(await confirmAction(`Eliminare il conto "${acc.name}"?`, {
       detail:
-        'Verranno eliminate anche tutte le sue transazioni e le ricorrenti collegate. L\'operazione non può essere annullata.',
+        'Verranno eliminate anche tutte le sue transazioni e le ricorrenti collegate, quindi cambieranno i report passati. Se il conto è solo chiuso, archivialo. L\'operazione non può essere annullata.',
       confirmLabel: 'Elimina conto e transazioni',
     }))
   )
@@ -95,7 +155,13 @@ async function onDelete(acc: Account) {
   await destroy(acc.id)
 }
 
-onMounted(() => list())
+function badges(acc: Account): string {
+  return [acc.is_primary && 'Principale', acc.is_archived && 'Archiviato', !acc.include_in_net_worth && 'Fuori dal patrimonio']
+    .filter(Boolean)
+    .join(' · ')
+}
+
+onMounted(load)
 </script>
 
 <template>
@@ -147,10 +213,17 @@ onMounted(() => list())
           </div>
           <div>
             <div class="flex items-center gap-2">
-              <input id="is_primary" type="checkbox" v-model="form.is_primary" class="w-4 h-4" aria-describedby="hint-is-primary" />
+              <input id="is_primary" type="checkbox" v-model="form.is_primary" class="w-4 h-4" :disabled="editing?.is_archived" aria-describedby="hint-is-primary" />
               <label for="is_primary" class="text-sm">Conto principale</label>
             </div>
-            <p id="hint-is-primary" class="field-hint">È il conto proposto in automatico per nuove transazioni, ricorrenti e import; ne puoi avere uno solo.</p>
+            <p id="hint-is-primary" class="field-hint">È il conto proposto in automatico per nuove transazioni, ricorrenti e import; ne puoi avere uno solo.{{ editing?.is_archived ? ' Un conto archiviato non può esserlo.' : '' }}</p>
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <input id="include_in_net_worth" v-model="form.include_in_net_worth" type="checkbox" class="w-4 h-4" aria-describedby="hint-net-worth" />
+              <label for="include_in_net_worth" class="text-sm">Conta nel patrimonio netto</label>
+            </div>
+            <p id="hint-net-worth" class="field-hint">Toglilo per denaro che gestisci ma non è tuo, es. un conto cointestato o una cassa comune. Entrate e uscite restano nei report.</p>
           </div>
           <div>
             <label class="label">Saldo iniziale</label>
@@ -180,44 +253,63 @@ onMounted(() => list())
       </form>
     </AppModal>
 
+    <div v-if="items.length" class="flex flex-wrap items-center justify-between gap-3">
+      <p class="text-sm text-slate-600">
+        Patrimonio netto <Amount class="ml-1 font-semibold" :value="total" :currency="baseCurrency" />
+        <span v-if="archivedInTotal && !showArchived" class="text-xs text-slate-500">(archiviati compresi)</span>
+      </p>
+      <button v-if="archivedCount" type="button" class="btn-secondary" :aria-pressed="showArchived" @click="showArchived = !showArchived">
+        {{ showArchived ? 'Nascondi archiviati' : `Mostra archiviati (${archivedCount})` }}
+      </button>
+    </div>
+
     <div class="card">
       <ListSkeleton v-if="loading && !items.length" />
 
       <!-- Mobile: una card per conto (sotto md). -->
       <ul v-else class="md:hidden divide-y divide-slate-100" :class="{ 'opacity-60': loading }">
-        <li v-for="acc in items" :key="acc.id" class="p-4">
+        <li v-for="acc in visible" :key="acc.id" class="p-4" :class="{ 'text-slate-500': acc.is_archived }">
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0 flex items-start gap-2">
               <button
                 type="button"
                 class="text-warning-500 shrink-0 mt-0.5"
-                :title="acc.is_primary ? 'Primario' : 'Imposta come primario'"
+                :title="acc.is_primary ? 'Conto principale' : 'Imposta come principale'"
+                :aria-label="acc.is_primary ? 'Conto principale' : `Imposta ${acc.name} come principale`"
+                :disabled="acc.is_archived"
                 @click="setPrimary(acc)"
               >
-                <svg v-if="acc.is_primary" xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
-                  <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.966a1 1 0 0 0 .95.69h4.178c.969 0 1.371 1.24.588 1.81l-3.386 2.46a1 1 0 0 0-.364 1.118l1.287 3.966c.3.921-.755 1.688-1.54 1.118l-3.386-2.46a1 1 0 0 0-1.175 0l-3.386 2.46c-.784.57-1.84-.197-1.54-1.118l1.287-3.966a1 1 0 0 0-.364-1.118L2.047 9.393c-.783-.57-.38-1.81.588-1.81h4.178a1 1 0 0 0 .95-.69l1.286-3.966z" />
-                </svg>
-                <svg v-else xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.966a1 1 0 0 0 .95.69h4.178c.969 0 1.371 1.24.588 1.81l-3.386 2.46a1 1 0 0 0-.364 1.118l1.287 3.966c.3.921-.755 1.688-1.54 1.118l-3.386-2.46a1 1 0 0 0-1.175 0l-3.386 2.46c-.784.57-1.84-.197-1.54-1.118l1.287-3.966a1 1 0 0 0-.364-1.118L2.047 9.393c-.783-.57-.38-1.81.588-1.81h4.178a1 1 0 0 0 .95-.69l1.286-3.966z" />
-                </svg>
+                <AppIcon name="star" class="h-4 w-4" :class="{ 'fill-current': acc.is_primary }" />
               </button>
               <div class="min-w-0">
                 <p class="font-medium text-slate-800 truncate">
-                  {{ acc.name }}
-                  <span v-if="acc.is_primary" class="text-xs text-slate-500 font-normal">(Principale)</span>
+                  <RouterLink :to="{ name: 'transactions', query: { account_id: String(acc.id) } }" class="hover:text-primary-700">{{ acc.name }}</RouterLink>
                 </p>
                 <p class="text-xs text-slate-500 mt-0.5">{{ ACCOUNT_TYPE_LABEL[acc.type] }} · {{ acc.currency }}</p>
+                <p v-if="badges(acc)" class="text-xs text-slate-500 mt-0.5">{{ badges(acc) }}</p>
               </div>
             </div>
             <div class="text-right shrink-0">
-              <Amount class="block font-semibold whitespace-nowrap" :value="acc.initial_balance" :currency="acc.currency" />
-              <RowActions class="mt-2 justify-end" @edit="startEdit(acc)" @delete="onDelete(acc)" />
+              <Amount v-if="acc.balance !== undefined" class="block font-semibold whitespace-nowrap" :value="acc.balance" :currency="acc.currency" />
+              <span v-else class="text-slate-500">—</span>
+              <span v-if="acc.balance_base !== undefined && acc.currency !== baseCurrency" class="num block text-xs font-normal text-slate-500">≈ {{ formatCurrency(acc.balance_base, baseCurrency) }}</span>
+              <RowActions class="mt-2 justify-end" @edit="startEdit(acc)" @delete="onDelete(acc)">
+                <button
+                  type="button"
+                  class="icon-btn icon-btn-edit"
+                  :title="acc.is_archived ? 'Riattiva' : 'Archivia'"
+                  :aria-label="`${acc.is_archived ? 'Riattiva' : 'Archivia'} ${acc.name}`"
+                  @click="setArchived(acc, !acc.is_archived)"
+                >
+                  <AppIcon :name="acc.is_archived ? 'arrow-path' : 'archive-box'" class="h-4 w-4" />
+                </button>
+              </RowActions>
             </div>
           </div>
         </li>
-        <li v-if="items.length === 0">
-          <EmptyState title="Non hai ancora creato conti.">
-            <button type="button" class="btn-primary" @click="showForm = true; reset()">Crea il primo conto</button>
+        <li v-if="visible.length === 0">
+          <EmptyState :title="archivedCount ? 'Tutti i tuoi conti sono archiviati.' : 'Non hai ancora creato conti.'">
+            <button type="button" class="btn-primary" @click="showForm = true; reset()">{{ archivedCount ? 'Nuovo conto' : 'Crea il primo conto' }}</button>
           </EmptyState>
         </li>
       </ul>
@@ -229,42 +321,53 @@ onMounted(() => list())
             <th>Nome</th>
             <th>Tipo</th>
             <th>Valuta</th>
-            <th class="text-right">Saldo iniziale</th>
+            <th class="text-right">Saldo di oggi</th>
             <th></th>
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-100">
-          <tr v-for="acc in items" :key="acc.id">
+          <tr v-for="acc in visible" :key="acc.id" :class="{ 'text-slate-500': acc.is_archived }">
             <td class="font-medium">
               <span class="inline-flex items-center gap-2">
                 <button
                   type="button"
                   class="text-warning-500"
-                  :title="acc.is_primary ? 'Primario' : 'Imposta come primario'"
+                  :title="acc.is_primary ? 'Conto principale' : 'Imposta come principale'"
+                :aria-label="acc.is_primary ? 'Conto principale' : `Imposta ${acc.name} come principale`"
+                :disabled="acc.is_archived"
                   @click="setPrimary(acc)"
                 >
-                  <svg v-if="acc.is_primary" xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
-                    <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.966a1 1 0 0 0 .95.69h4.178c.969 0 1.371 1.24.588 1.81l-3.386 2.46a1 1 0 0 0-.364 1.118l1.287 3.966c.3.921-.755 1.688-1.54 1.118l-3.386-2.46a1 1 0 0 0-1.175 0l-3.386 2.46c-.784.57-1.84-.197-1.54-1.118l1.287-3.966a1 1 0 0 0-.364-1.118L2.047 9.393c-.783-.57-.38-1.81.588-1.81h4.178a1 1 0 0 0 .95-.69l1.286-3.966z" />
-                  </svg>
-                  <svg v-else xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.966a1 1 0 0 0 .95.69h4.178c.969 0 1.371 1.24.588 1.81l-3.386 2.46a1 1 0 0 0-.364 1.118l1.287 3.966c.3.921-.755 1.688-1.54 1.118l-3.386-2.46a1 1 0 0 0-1.175 0l-3.386 2.46c-.784.57-1.84-.197-1.54-1.118l1.287-3.966a1 1 0 0 0-.364-1.118L2.047 9.393c-.783-.57-.38-1.81.588-1.81h4.178a1 1 0 0 0 .95-.69l1.286-3.966z" />
-                  </svg>
+                  <AppIcon name="star" class="h-4 w-4" :class="{ 'fill-current': acc.is_primary }" />
                 </button>
-                {{ acc.name }}
-                <span v-if="acc.is_primary" class="text-xs text-slate-500">(Principale)</span>
+                <RouterLink :to="{ name: 'transactions', query: { account_id: String(acc.id) } }" class="hover:text-primary-700" title="Vedi le transazioni">{{ acc.name }}</RouterLink>
+                <span v-if="badges(acc)" class="text-xs font-normal text-slate-500">{{ badges(acc) }}</span>
               </span>
             </td>
             <td>{{ ACCOUNT_TYPE_LABEL[acc.type] }}</td>
             <td>{{ acc.currency }}</td>
-            <td class="text-right"><Amount :value="acc.initial_balance" :currency="acc.currency" /></td>
             <td class="text-right">
-              <RowActions @edit="startEdit(acc)" @delete="onDelete(acc)" />
+              <Amount v-if="acc.balance !== undefined" class="font-medium" :value="acc.balance" :currency="acc.currency" />
+              <span v-else class="text-slate-500">—</span>
+              <span v-if="acc.balance_base !== undefined && acc.currency !== baseCurrency" class="num block text-xs font-normal text-slate-500">≈ {{ formatCurrency(acc.balance_base, baseCurrency) }}</span>
+            </td>
+            <td class="text-right">
+              <RowActions @edit="startEdit(acc)" @delete="onDelete(acc)">
+                <button
+                  type="button"
+                  class="icon-btn icon-btn-edit"
+                  :title="acc.is_archived ? 'Riattiva' : 'Archivia'"
+                  :aria-label="`${acc.is_archived ? 'Riattiva' : 'Archivia'} ${acc.name}`"
+                  @click="setArchived(acc, !acc.is_archived)"
+                >
+                  <AppIcon :name="acc.is_archived ? 'arrow-path' : 'archive-box'" class="h-4 w-4" />
+                </button>
+              </RowActions>
             </td>
           </tr>
-          <tr v-if="items.length === 0">
+          <tr v-if="visible.length === 0">
             <td colspan="5" class="whitespace-normal">
-              <EmptyState title="Non hai ancora creato conti.">
-                <button type="button" class="btn-primary" @click="showForm = true; reset()">Crea il primo conto</button>
+              <EmptyState :title="archivedCount ? 'Tutti i tuoi conti sono archiviati.' : 'Non hai ancora creato conti.'">
+                <button type="button" class="btn-primary" @click="showForm = true; reset()">{{ archivedCount ? 'Nuovo conto' : 'Crea il primo conto' }}</button>
               </EmptyState>
             </td>
           </tr>

@@ -74,6 +74,11 @@ export function toIsoDate(date: Date): string {
   ].join('-')
 }
 
+/** Oggi nel fuso del browser: `toISOString()` darebbe ieri tra mezzanotte e l'1 (le 2 d'estate) in Italia. */
+export function todayIso(): string {
+  return toIsoDate(new Date())
+}
+
 /**
  * Inizio del "mese finanziario" che contiene `ref` (preferenza
  * `month_start_day`): con `1` è il 1° del mese, come prima.

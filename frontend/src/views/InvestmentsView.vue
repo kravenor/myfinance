@@ -15,6 +15,7 @@ import {
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api } from '@/lib/api'
+import { selectableAccounts } from '@/lib/accounts'
 import { useCrud } from '@/composables/useCrud'
 import AppModal from '@/components/ui/AppModal.vue'
 import Amount from '@/components/ui/Amount.vue'
@@ -143,7 +144,8 @@ const lookupLoading = ref(false)
 const lookupError = ref('')
 const refreshingPrices = ref(false)
 
-const investmentAccounts = computed(() => accounts.value.filter((a) => a.type === 'investment'))
+const investmentAccounts = computed(() => selectableAccounts(accounts.value).filter((a) => a.type === 'investment'))
+const hasArchivedAccount = computed(() => accounts.value.some((a) => a.type === 'investment' && a.is_archived))
 const isProperty = computed(() => form.value.asset_type === 'real_estate')
 
 // Un immobile ha per symbol il territorio dell'indice ISTAT: un ticker rimasto dal tipo precedente non vale.
@@ -435,7 +437,8 @@ onMounted(async () => {
     >+</button>
 
     <p v-if="investmentAccounts.length === 0" class="card p-4 text-sm text-slate-500">
-      Nessun conto di tipo <strong>{{ ACCOUNT_TYPE_LABEL.investment }}</strong>. Creane uno in
+      {{ hasArchivedAccount ? 'I tuoi conti di questo tipo sono archiviati:' : 'Nessun conto di tipo' }}
+      <strong>{{ ACCOUNT_TYPE_LABEL.investment }}</strong>. {{ hasArchivedAccount ? 'Riattivane o creane uno' : 'Creane uno' }} in
       <RouterLink class="underline" to="/accounts">Conti</RouterLink> per registrare le posizioni.
     </p>
 
@@ -583,7 +586,7 @@ onMounted(async () => {
           <div>
             <label class="label">Conto</label>
             <select v-model.number="form.account_id" class="input" :class="{ 'input-invalid': fieldErrors.account_id }" required aria-describedby="hint-account">
-              <option v-for="a in investmentAccounts" :key="a.id" :value="a.id">{{ a.name }}</option>
+              <option v-for="a in selectableAccounts(accounts, form.account_id).filter((a) => a.type === 'investment')" :key="a.id" :value="a.id">{{ a.name }}</option>
             </select>
             <p id="hint-account" class="field-hint">Il saldo di questo conto è la somma del valore di mercato delle sue posizioni.</p>
             <FieldError :errors="fieldErrors" name="account_id" />

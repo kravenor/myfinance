@@ -22,6 +22,9 @@ class AccountResource extends JsonResource
             'type' => $this->type,
             'currency' => $this->currency,
             'initial_balance' => $this->initial_balance,
+            // Solo con ?with_balance=1: saldo di oggi, nella valuta del conto e in quella dell'utente.
+            'balance' => $this->whenHas('balance'),
+            'balance_base' => $this->whenHas('balance_base'),
             'color' => $this->color,
             'icon' => $this->icon,
             'is_archived' => $this->is_archived,

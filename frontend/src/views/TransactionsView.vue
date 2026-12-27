@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { formatDate } from '@/lib/date'
-import { computed, onMounted, ref, watch } from 'vue'
+import { formatDate, todayIso } from '@/lib/date'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '@/lib/api'
+import { defaultAccountId, selectableAccounts } from '@/lib/accounts'
+import BulkTransactionBar from '@/components/BulkTransactionBar.vue'
 import { useCrud } from '@/composables/useCrud'
+import AppIcon from '@/components/ui/AppIcon.vue'
 import RowActions from '@/components/ui/RowActions.vue'
 import Amount from '@/components/ui/Amount.vue'
 import CategoryDot from '@/components/ui/CategoryDot.vue'
@@ -18,7 +21,7 @@ import { FALLBACK_TAG_COLOR } from '@/lib/chartTheme'
 import { TX_TYPE_LABEL, TX_TYPES } from '@/lib/labels'
 import { categoryOptions as buildCategoryOptions } from '@/lib/categories'
 import { useToastStore } from '@/stores/toast'
-import type { Account, Category, Paginated, Tag, Transaction, TransactionType } from '@/types/api'
+import type { Account, Category, Paginated, Tag, Transaction, TransactionTotals, TransactionType } from '@/types/api'
 import { confirmAction } from '@/composables/useConfirm'
 
 const { items, loading, meta, submitting, fieldErrors, list, create, update, destroy } = useCrud<Transaction>('transactions')
@@ -31,7 +34,7 @@ const categories = ref<Category[]>([])
 const tags = ref<Tag[]>([])
 
 const { filters, isFiltered, reset: resetFilters } = useQueryFilters(
-  { account_id: '', type: '', from: '', to: '', search: '', tag_id: '' },
+  { account_id: '', category_id: '', subcategories: '1', type: '', from: '', to: '', search: '', tag_id: '' },
   () => applyFilters(),
 )
 const expandedDescriptions = ref(new Set<number>())
@@ -42,6 +45,43 @@ function toggleDescription(id: number) {
   expandedDescriptions.value = new Set(set)
 }
 const page = ref(1)
+const perPage = ref(25)
+
+// Totali di tutte le transazioni che corrispondono ai filtri, non della sola pagina.
+const totals = ref<TransactionTotals | null>(null)
+
+const filterCategories = computed(() => ({
+  expense: buildCategoryOptions(categories.value, 'expense'),
+  income: buildCategoryOptions(categories.value, 'income'),
+}))
+const filterHasChildren = computed(() => categories.value.some((c) => String(c.parent_id) === filters.value.category_id))
+const includeSubcategories = computed({
+  get: () => filters.value.subcategories !== '0',
+  set: (v: boolean) => (filters.value.subcategories = v ? '1' : '0'),
+})
+
+const selectedIds = ref(new Set<number>())
+// Su mobile le caselle compaiono solo in modalità selezione, da md in su ci sono sempre.
+const selecting = ref(false)
+const selected = computed(() => items.value.filter((t) => selectedIds.value.has(t.id)))
+const allSelected = computed(() => items.value.length > 0 && selected.value.length === items.value.length)
+
+function toggleSelected(id: number) {
+  const next = new Set(selectedIds.value)
+  if (!next.delete(id)) next.add(id)
+  selectedIds.value = next
+}
+function toggleAll() {
+  selectedIds.value = new Set(allSelected.value ? [] : items.value.map((t) => t.id))
+}
+function clearSelection() {
+  selectedIds.value = new Set()
+  selecting.value = false
+}
+async function onBulkDone() {
+  clearSelection()
+  await applyFilters(false)
+}
 
 const editing = ref<Transaction | null>(null)
 const showForm = ref(false)
@@ -52,11 +92,13 @@ const form = ref({
   type: 'expense' as TransactionType,
   amount: '',
   transfer_amount: '',
-  occurred_at: new Date().toISOString().slice(0, 10),
+  occurred_at: todayIso(),
   description: '',
   tag_ids: [] as number[],
 })
-const dirty = useFormDirty(form, showForm)
+const saves = ref(0)
+const dirty = useFormDirty(form, showForm, saves)
+const amountInput = ref<HTMLInputElement | null>(null)
 
 function accountCurrency(id: number | null | undefined): string {
   if (!id) return ''
@@ -126,13 +168,13 @@ function reset() {
   editing.value = null
   fieldErrors.value = {}
   form.value = {
-    account_id: accounts.value.find((a) => a.is_primary)?.id ?? accounts.value[0]?.id ?? 0,
+    account_id: defaultAccountId(accounts.value),
     category_id: null,
     transfer_account_id: null,
     type: 'expense',
     amount: '',
     transfer_amount: '',
-    occurred_at: new Date().toISOString().slice(0, 10),
+    occurred_at: todayIso(),
     description: '',
     tag_ids: [],
   }
@@ -164,7 +206,28 @@ function openNew() {
   openForm()
 }
 
-async function onSubmit() {
+// Stessa transazione con la data di oggi, da rivedere prima di crearla. L'importo ricevuto si ricalcola col cambio di oggi.
+function duplicate(tx: Transaction) {
+  startEdit(tx)
+  editing.value = null
+  form.value = { ...form.value, occurred_at: todayIso(), transfer_amount: '' }
+}
+
+// Inserimento in serie: restano tipo, conto e data, che di solito non cambiano.
+async function prepareNext() {
+  const { type, account_id, transfer_account_id, occurred_at } = form.value
+  reset()
+  Object.assign(form.value, { type, account_id, transfer_account_id, occurred_at })
+  saves.value++
+  await nextTick()
+  amountInput.value?.focus()
+}
+
+function submitAnother(event: Event) {
+  if ((event.currentTarget as HTMLButtonElement).form?.reportValidity()) onSubmit(true)
+}
+
+async function onSubmit(another = false) {
   const payload: Record<string, unknown> = {
     account_id: form.value.account_id,
     category_id: form.value.category_id,
@@ -195,8 +258,12 @@ async function onSubmit() {
     return
   }
   toast.success(wasEditing ? 'Transazione aggiornata.' : 'Transazione registrata.')
-  reset()
-  showForm.value = false
+  if (another) {
+    await prepareNext()
+  } else {
+    reset()
+    showForm.value = false
+  }
   await applyFilters(!wasEditing)
 }
 
@@ -207,25 +274,46 @@ async function onDelete(tx: Transaction) {
   await applyFilters(false)
 }
 
+function filterParams(): Record<string, unknown> {
+  const { subcategories, search, ...rest } = filters.value
+  const params: Record<string, unknown> = Object.fromEntries(Object.entries({ ...rest, search: search.trim() }).filter(([, v]) => v))
+  if (params.category_id && subcategories !== '0') params.subcategories = 1
+  return params
+}
+
+let lastTotals = 0
+async function loadTotals(params: Record<string, unknown>) {
+  const request = ++lastTotals
+  try {
+    const { data } = await api.get<{ data: TransactionTotals }>('/transactions/summary', { params })
+    if (request === lastTotals) totals.value = data.data
+  } catch {
+    // Meglio nessun totale che quello del filtro precedente.
+    if (request === lastTotals) totals.value = null
+  }
+}
+
+async function loadPage() {
+  selectedIds.value = new Set()
+  const params = { ...filterParams(), per_page: perPage.value }
+  await list({ ...params, page: page.value })
+  // Eliminata l'ultima riga dell'ultima pagina: si torna a quella che ora è l'ultima.
+  if (!items.value.length && meta.value && page.value > meta.value.last_page) {
+    page.value = meta.value.last_page
+    await list({ ...params, page: page.value })
+  }
+}
+
 async function applyFilters(resetPage = true) {
   if (resetPage) page.value = 1
-  const params: Record<string, unknown> = { page: page.value }
-  if (filters.value.account_id) params.account_id = filters.value.account_id
-  if (filters.value.type) params.type = filters.value.type
-  if (filters.value.from) params.from = filters.value.from
-  if (filters.value.to) params.to = filters.value.to
-  if (filters.value.search.trim()) params.search = filters.value.search.trim()
-  if (filters.value.tag_id) params.tag_id = filters.value.tag_id
-  await list(params)
+  await Promise.all([loadPage(), loadTotals(filterParams())])
 }
 
 function goToPage(p: number) {
   if (meta.value && (p < 1 || p > meta.value.last_page)) return
   page.value = p
-  applyFilters(false)
+  loadPage()
 }
-
- 
 
 onMounted(async () => {
   const [a, c, t] = await Promise.all([
@@ -236,7 +324,7 @@ onMounted(async () => {
   accounts.value = a.data.data
   categories.value = c.data.data
   tags.value = t.data.data
-  form.value.account_id = accounts.value[0]?.id ?? 0
+  form.value.account_id = defaultAccountId(accounts.value)
   openNewFromQuery()
   await applyFilters()
 })
@@ -255,7 +343,7 @@ watch(() => route.query.new, () => {
 </script>
 
 <template>
-  <div class="space-y-4 pb-20 lg:pb-0">
+  <div class="space-y-4" :class="selected.length ? 'pb-48 lg:pb-20' : 'pb-20 lg:pb-0'">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="text-xl sm:text-2xl font-semibold">Transazioni</h1>
@@ -265,7 +353,7 @@ watch(() => route.query.new, () => {
     </div>
 
     <button
-      v-if="!showForm"
+      v-if="!showForm && !selected.length"
       type="button"
       class="lg:hidden fixed bottom-5 right-5 z-20 w-14 h-14 rounded-full btn-primary shadow-lg text-2xl leading-none"
       aria-label="Nuova transazione"
@@ -274,8 +362,8 @@ watch(() => route.query.new, () => {
 
     <details class="card filter-panel" open>
       <summary>Filtri</summary>
-      <form class="p-4 pt-0 md:pt-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3" @submit.prevent>
-        <div class="sm:col-span-2 md:col-span-5">
+      <form class="p-4 pt-0 md:pt-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3" @submit.prevent>
+        <div class="col-span-full">
           <label class="label">Cerca nella descrizione</label>
           <input
             v-model="filters.search"
@@ -293,6 +381,23 @@ watch(() => route.query.new, () => {
             <option value="">Tutti</option>
             <option v-for="a in accounts" :key="a.id" :value="String(a.id)">{{ a.name }}{{ a.is_primary ? ' ★' : '' }}</option>
           </select>
+        </div>
+        <div>
+          <label class="label" for="filter-category">Categoria</label>
+          <select id="filter-category" v-model="filters.category_id" class="input" @change="includeSubcategories = true">
+            <option value="">Tutte</option>
+            <option value="none">Senza categoria</option>
+            <optgroup label="Uscite">
+              <option v-for="c in filterCategories.expense" :key="c.id" :value="String(c.id)">{{ c.label }}</option>
+            </optgroup>
+            <optgroup label="Entrate">
+              <option v-for="c in filterCategories.income" :key="c.id" :value="String(c.id)">{{ c.label }}</option>
+            </optgroup>
+          </select>
+          <label v-if="filterHasChildren" class="mt-2 flex items-center gap-2 text-xs text-slate-600">
+            <input v-model="includeSubcategories" type="checkbox" class="h-4 w-4" />
+            Includi sottocategorie
+          </label>
         </div>
         <div>
           <label class="label">Tipo</label>
@@ -319,13 +424,33 @@ watch(() => route.query.new, () => {
       </form>
     </details>
 
-    <p v-if="meta" class="text-sm text-slate-500">
-      {{ meta.total }} transazion{{ meta.total === 1 ? 'e' : 'i' }}
-      <span v-if="meta.total > 0"> · {{ meta.from }}–{{ meta.to }}</span>
-    </p>
+    <div v-if="meta" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm text-slate-500">
+      <p>
+        {{ meta.total }} transazion{{ meta.total === 1 ? 'e' : 'i' }}
+        <span v-if="meta.total > 0"> · {{ meta.from }}–{{ meta.to }}</span>
+      </p>
+      <dl v-if="totals && totals.count" class="flex flex-wrap gap-x-4 gap-y-1" :class="{ 'opacity-60': loading }">
+        <div class="flex gap-1.5"><dt>Entrate</dt><dd><Amount class="font-medium" :value="totals.income" :currency="totals.base_currency" type="income" /></dd></div>
+        <div class="flex gap-1.5"><dt>Uscite</dt><dd><Amount class="font-medium" :value="totals.expense" :currency="totals.base_currency" type="expense" /></dd></div>
+        <div class="flex gap-1.5"><dt>Entrate − uscite</dt><dd><Amount class="font-medium" :value="totals.net" :currency="totals.base_currency" signed /></dd></div>
+        <div v-if="parseFloat(totals.transfers ?? '0')" class="flex gap-1.5"><dt>Giroconti</dt><dd><Amount class="font-medium" :value="totals.transfers ?? 0" :currency="totals.base_currency" signed /></dd></div>
+      </dl>
+      <button v-if="items.length" type="button" class="btn-secondary md:hidden" @click="selecting ? clearSelection() : (selecting = true)">
+        {{ selecting ? 'Fine selezione' : 'Seleziona' }}
+      </button>
+    </div>
+
+    <BulkTransactionBar
+      v-if="selected.length"
+      :selected="selected"
+      :categories="categories"
+      :tags="tags"
+      @done="onBulkDone"
+      @cancel="clearSelection"
+    />
 
     <AppModal v-slot="{ close }" v-model="showForm" :dirty="dirty" :title="editing ? 'Modifica transazione' : 'Nuova transazione'">
-      <form @submit.prevent="onSubmit">
+      <form @submit.prevent="onSubmit()">
         <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 px-4 py-4 sm:px-6">
           <FormErrors
             class="col-span-full"
@@ -341,7 +466,7 @@ watch(() => route.query.new, () => {
           <div>
             <label class="label">Conto</label>
             <select v-model.number="form.account_id" class="input" :class="{ 'input-invalid': fieldError('account_id') }" required>
-              <option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.name }}{{ a.is_primary ? ' ★' : '' }}</option>
+              <option v-for="a in selectableAccounts(accounts, form.account_id)" :key="a.id" :value="a.id">{{ a.name }}{{ a.is_primary ? ' ★' : '' }}</option>
             </select>
             <p v-if="fieldError('account_id')" class="field-error">{{ fieldError('account_id') }}</p>
           </div>
@@ -354,7 +479,7 @@ watch(() => route.query.new, () => {
               required
               aria-describedby="hint-transfer-account"
             >
-              <option v-for="a in accounts.filter((a) => a.id !== form.account_id)" :key="a.id" :value="a.id">
+              <option v-for="a in selectableAccounts(accounts, form.transfer_account_id).filter((a) => a.id !== form.account_id)" :key="a.id" :value="a.id">
                 {{ a.name }}
               </option>
             </select>
@@ -372,6 +497,7 @@ watch(() => route.query.new, () => {
           <div>
             <label class="label">Importo<span v-if="form.type === 'transfer'"> ({{ accountCurrency(form.account_id) }})</span></label>
             <input
+              ref="amountInput"
               v-model="form.amount"
               type="number"
               inputmode="decimal"
@@ -434,6 +560,7 @@ watch(() => route.query.new, () => {
           </div>
         </div>
         <div class="modal-footer">
+          <button v-if="!editing" type="button" class="btn-secondary sm:mr-auto" :disabled="submitting" @click="submitAnother">Crea e aggiungi altra</button>
           <button type="button" class="btn-secondary" @click="close">Annulla</button>
           <button type="submit" class="btn-primary" :disabled="submitting">
             {{ submitting ? 'Salvataggio…' : editing ? 'Salva' : 'Crea' }}
@@ -454,7 +581,10 @@ watch(() => route.query.new, () => {
           :class="TX_BORDER_CLASS[tx.type]"
         >
           <div class="flex items-start justify-between gap-3">
-            <div class="min-w-0">
+            <label v-if="selecting" class="-m-3 shrink-0 p-3">
+              <input type="checkbox" class="h-5 w-5" :checked="selectedIds.has(tx.id)" :aria-label="`Seleziona ${tx.description || TX_TYPE_LABEL[tx.type]}`" @change="toggleSelected(tx.id)" />
+            </label>
+            <div class="min-w-0 flex-1">
               <p class="flex min-w-0 items-center gap-1.5 font-medium text-slate-800">
                 <CategoryDot v-if="categoryName(tx.category_id)" :color="categoryColor(tx.category_id)" />
                 <span class="truncate">
@@ -482,7 +612,11 @@ watch(() => route.query.new, () => {
                 v-if="tx.type === 'transfer' && tx.transfer_amount && accountCurrency(tx.transfer_account_id) !== tx.currency"
                 class="text-xs font-normal text-slate-500 mt-0.5"
               >→ {{ formatCurrency(tx.transfer_amount, accountCurrency(tx.transfer_account_id)) }}</p>
-              <RowActions class="mt-2 justify-end" @edit="startEdit(tx)" @delete="onDelete(tx)" />
+              <RowActions class="mt-2 justify-end" @edit="startEdit(tx)" @delete="onDelete(tx)">
+                <button type="button" class="icon-btn icon-btn-edit" title="Duplica" aria-label="Duplica" @click="duplicate(tx)">
+                  <AppIcon name="document-duplicate" class="h-4 w-4" />
+                </button>
+              </RowActions>
             </div>
           </div>
         </li>
@@ -497,6 +631,7 @@ watch(() => route.query.new, () => {
       <table v-if="!(loading && !items.length)" class="table max-md:hidden" :class="{ 'opacity-60': loading }">
         <thead class="bg-slate-100">
           <tr>
+            <th class="w-8"><input type="checkbox" class="h-4 w-4 align-middle" :checked="allSelected" :indeterminate="selected.length > 0 && !allSelected" aria-label="Seleziona tutte le transazioni della pagina" @change="toggleAll" /></th>
             <th>Data</th>
             <th>Tipo</th>
             <th>Conto</th>
@@ -508,7 +643,8 @@ watch(() => route.query.new, () => {
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-100">
-          <tr v-for="tx in items" :key="tx.id">
+          <tr v-for="tx in items" :key="tx.id" :class="{ 'bg-primary-50': selectedIds.has(tx.id) }">
+            <td><input type="checkbox" class="h-4 w-4 align-middle" :checked="selectedIds.has(tx.id)" :aria-label="`Seleziona ${tx.description || TX_TYPE_LABEL[tx.type]}`" @change="toggleSelected(tx.id)" /></td>
             <td>{{ formatDate(tx.occurred_at) }}</td>
             <td>
               <span class="inline-block rounded-sm px-2 py-0.5 text-xs font-medium" :class="TX_BADGE_CLASS[tx.type]">
@@ -554,11 +690,15 @@ watch(() => route.query.new, () => {
               >→ {{ formatCurrency(tx.transfer_amount, accountCurrency(tx.transfer_account_id)) }}</span>
             </td>
             <td class="text-right">
-              <RowActions @edit="startEdit(tx)" @delete="onDelete(tx)" />
+              <RowActions @edit="startEdit(tx)" @delete="onDelete(tx)">
+                <button type="button" class="icon-btn icon-btn-edit" title="Duplica" aria-label="Duplica" @click="duplicate(tx)">
+                  <AppIcon name="document-duplicate" class="h-4 w-4" />
+                </button>
+              </RowActions>
             </td>
           </tr>
           <tr v-if="items.length === 0">
-            <td colspan="8" class="whitespace-normal">
+            <td colspan="9" class="whitespace-normal">
               <EmptyState title="Non hai ancora registrato transazioni." :filtered="isFiltered" @reset="resetFilters()">
                 <button type="button" class="btn-primary" @click="openNew()">Registra la prima</button>
               </EmptyState>
@@ -567,6 +707,13 @@ watch(() => route.query.new, () => {
         </tbody>
       </table>
     </div>
+
+    <label v-if="meta && meta.total > 25" class="flex items-center justify-end gap-2 text-sm text-slate-500">
+      Righe per pagina
+      <select v-model.number="perPage" class="input w-auto" @change="page = 1; loadPage()">
+        <option v-for="n in [25, 50, 100, 200]" :key="n" :value="n">{{ n }}</option>
+      </select>
+    </label>
 
     <div v-if="meta && meta.last_page > 1" class="flex items-center justify-between gap-3">
       <button

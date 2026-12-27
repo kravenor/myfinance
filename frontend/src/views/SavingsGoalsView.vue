@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { formatDate } from '@/lib/date'
+import { formatDate, todayIso } from '@/lib/date'
 import { computed, onMounted, ref } from 'vue'
 import { api } from '@/lib/api'
+import { selectableAccounts } from '@/lib/accounts'
 import { useCrud } from '@/composables/useCrud'
 import AppModal from '@/components/ui/AppModal.vue'
 import FormErrors from '@/components/ui/FormErrors.vue'
@@ -42,7 +43,7 @@ function onAccountChange() {
 const categories = ref<Category[]>([])
 const statusFilter = ref<'active' | 'completed' | 'archived' | 'all'>('active')
 
-const today = new Date().toISOString().slice(0, 10)
+const today = todayIso()
 
 // --- Form goal -------------------------------------------------------------
 const editing = ref<SavingsGoal | null>(null)
@@ -181,7 +182,7 @@ const opCategories = computed(() => {
 })
 
 const transferSources = computed(() =>
-  accounts.value.filter((a) => a.id !== opsGoal.value?.account_id),
+  selectableAccounts(accounts.value).filter((a) => a.id !== opsGoal.value?.account_id),
 )
 
 async function openOps(g: SavingsGoal) {
@@ -405,7 +406,7 @@ onMounted(async () => {
             <label class="label">Conto collegato</label>
             <select v-model="form.account_id" class="input" :class="{ 'input-invalid': fieldErrors.account_id }" aria-describedby="hint-account" @change="onAccountChange">
               <option value="">— (nessuno)</option>
-              <option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.name }}</option>
+              <option v-for="a in selectableAccounts(accounts, form.account_id || null)" :key="a.id" :value="a.id">{{ a.name }}</option>
             </select>
             <p id="hint-account" class="field-hint">Il progresso è quanto entra meno quanto esce da questo conto nel periodo. Senza conto resta a zero.</p>
             <FieldError :errors="fieldErrors" name="account_id" />

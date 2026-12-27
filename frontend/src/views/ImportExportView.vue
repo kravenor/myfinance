@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { todayIso } from '@/lib/date'
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api, ensureCsrf } from '@/lib/api'
+import { defaultAccountId, selectableAccounts } from '@/lib/accounts'
 import { TX_TYPES, TX_TYPE_LABEL } from '@/lib/labels'
 import type { Account, Paginated } from '@/types/api'
 
@@ -64,7 +66,7 @@ async function downloadExport() {
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `transactions-${new Date().toISOString().slice(0, 10)}.csv`
+    link.download = `transactions-${todayIso()}.csv`
     link.click()
     URL.revokeObjectURL(url)
   } finally {
@@ -199,7 +201,7 @@ watch(
 onMounted(async () => {
   const { data } = await api.get<Paginated<Account>>('/accounts', { params: { per_page: 100 } })
   accounts.value = data.data
-  importAccount.value = accounts.value.find((a) => a.is_primary)?.id ?? accounts.value[0]?.id ?? 0
+  importAccount.value = defaultAccountId(accounts.value)
 })
 </script>
 
@@ -275,7 +277,7 @@ onMounted(async () => {
         <div>
           <label class="label">Conto destinazione</label>
           <select v-model.number="importAccount" class="input" aria-describedby="hint-import-account">
-            <option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.name }}{{ a.is_primary ? ' ★' : '' }}</option>
+            <option v-for="a in selectableAccounts(accounts, importAccount)" :key="a.id" :value="a.id">{{ a.name }}{{ a.is_primary ? ' ★' : '' }}</option>
           </select>
           <p id="hint-import-account" class="field-hint">Tutte le righe del file vengono registrate su questo conto, nella sua valuta.</p>
         </div>
