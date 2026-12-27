@@ -23,7 +23,7 @@ class ReportController extends Controller
     {
         [$from, $to] = $this->range($request);
 
-        return response()->json(['data' => $this->reports->summary($from, $to)]);
+        return response()->json(['data' => $this->reports->summary($from, $to, $this->asOf($request))]);
     }
 
     public function byCategory(Request $request): JsonResponse

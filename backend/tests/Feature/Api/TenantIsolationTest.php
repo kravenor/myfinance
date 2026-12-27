@@ -31,9 +31,11 @@ class TenantIsolationTest extends TestCase
 
     private const URLS = [
         '/api/accounts',
+        '/api/accounts?with_balance=1',
         '/api/categories',
         '/api/tags',
         '/api/transactions',
+        '/api/transactions/summary',
         '/api/transactions/export',
         '/api/budgets',
         '/api/budgets/alerts',

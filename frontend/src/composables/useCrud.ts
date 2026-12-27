@@ -29,18 +29,24 @@ export function useCrud<T extends { id: number }>(resource: string) {
     }
   }
 
+  // Cambiando filtri in fretta una risposta lenta può arrivare dopo quella giusta: vale solo l'ultima richiesta.
+  let lastRequest = 0
+
   async function list(params: Record<string, unknown> = {}): Promise<void> {
+    const request = ++lastRequest
     loading.value = true
     error.value = null
     try {
       const { data } = await api.get<Paginated<T>>(`/${resource}`, { params })
+      if (request !== lastRequest) return
       items.value = data.data
       meta.value = data.meta
     } catch (e: unknown) {
+      if (request !== lastRequest) return
       const err = e as { response?: { data?: { message?: string } } }
       error.value = err.response?.data?.message ?? 'Errore caricamento.'
     } finally {
-      loading.value = false
+      if (request === lastRequest) loading.value = false
     }
   }
 
@@ -56,7 +62,8 @@ export function useCrud<T extends { id: number }>(resource: string) {
     return submit(async () => {
       const { data } = await api.patch<{ data: T }>(`/${resource}/${id}`, payload)
       const idx = items.value.findIndex((i) => i.id === id)
-      if (idx !== -1) items.value[idx] = data.data
+      // Unione: i campi che solo l'elenco restituisce (es. il saldo) restano fino al prossimo caricamento.
+      if (idx !== -1) items.value[idx] = { ...items.value[idx], ...data.data }
       return data.data
     })
   }

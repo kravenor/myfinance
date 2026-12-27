@@ -3,7 +3,7 @@
 > Questo documento è la **fonte di verità** per qualsiasi agente AI (Claude Code, Codex, Cursor, ecc.) che lavora su questo repository.
 > Mantienilo aggiornato a ogni modifica strutturale, ogni nuova fase completata, ogni nuova convenzione introdotta.
 
-Ultimo aggiornamento: **2026-12-09**
+Ultimo aggiornamento: **2026-12-27**
 Fase corrente: **nessuna in corso** — prossimi candidati nella coda «Da fare» di §7
 
 ---
@@ -69,13 +69,13 @@ Finance/
 │   │   ├── Requests/CategorizationRule/    # Store/UpdateCategorizationRuleRequest (validazione regex)
 │   │   ├── Requests/SavingsGoal/  # Store/Update SavingsGoalRequest
 │   │   └── Resources/          # UserResource + Account/Category/Tag/Transaction/Budget/RecurringTransaction/CategorizationRule/SavingsGoal/InvitationResource
-│   ├── app/Services/           # RecurringTransactionRunner, CategorizationRuleMatcher, CategorizationRuleApplier, BudgetAlertService, SavingsGoalProgressService, ExchangeRateProvider, CurrencyConverter, ReportService, ExpenseForecastService, InvestmentService, HoldingPositionRecalculator, InvestmentHistoryService, InvestmentPriceFetcher, InvestmentPriceResolver, NotificationScanner, TransactionImportService, TransactionExportService, OmiImportService, RealEstateIndex
+│   ├── app/Services/           # RecurringTransactionRunner, CategorizationRuleMatcher, CategorizationRuleApplier, BulkTransactionUpdater, BudgetAlertService, SavingsGoalProgressService, ExchangeRateProvider, CurrencyConverter, ReportService, ExpenseForecastService, InvestmentService, HoldingPositionRecalculator, InvestmentHistoryService, InvestmentPriceFetcher, InvestmentPriceResolver, NotificationScanner, TransactionImportService, TransactionExportService, OmiImportService, RealEstateIndex
 │   │   ├── Import/             # ImportReader (abstract) + CsvReader/OfxReader/QifReader + ImportReaderFactory
 │   │   └── Prices/             # PriceProvider (interfaccia) + Yahoo/CoinGecko/BorsaItaliana/Teleborsa/IstatHousePriceProvider + YahooSymbolLookup
 │   ├── app/Notifications/  # BudgetThresholdNotification, SavingsGoalRiskNotification, InvitationNotification (+ Contracts/Dedupable)
 │   ├── app/Console/Commands/   # RunRecurringTransactions (`recurring:run`), ApplyCategorizationRules (`rules:apply`), FetchExchangeRates (`exchange-rates:fetch`), FetchInstrumentPrices (`prices:fetch`), BackfillInstrumentPrices (`prices:backfill`), ScanNotifications (`notifications:scan`), SetAdmin (`user:admin`), DisableTwoFactor (`user:two-factor-disable`)
 │   ├── app/Policies/      # OwnedByUserPolicy + per-model policies
-│   ├── app/Support/       # FinancialMonth (confini del "mese finanziario", vedi §6), BusinessDay (giorni lavorativi e festivi per nazione), Cadence (scadenza successiva di ricorrenti e scenari), SecurityLog (registro di sicurezza)
+│   ├── app/Support/       # FinancialMonth (confini del "mese finanziario", vedi §6), BusinessDay (giorni lavorativi e festivi per nazione), Cadence (scadenza successiva di ricorrenti e scenari), SecurityLog (registro di sicurezza), TransactionFilter (filtri dell'elenco transazioni, condivisi con i totali)
 │   ├── database/migrations/
 │   ├── database/factories/  # User/Account/Category/Tag/Transaction/Budget/RecurringTransaction/SavingsGoalFactory
 │   ├── database/seeders/  # DatabaseSeeder, CategorySeeder (seedFor pubblico)
@@ -101,6 +101,8 @@ Finance/
 │       ├── lib/push.ts        # Web Push sul dispositivo: stato, attiva/disattiva, prova
 │       ├── lib/legal.ts       # dati del titolare e fornitori mostrati in Privacy/Cookie policy
 │       ├── lib/categories.ts  # categoryOptions(categories, type): opzioni di select ad albero (Transazioni, Ricorrenti)
+│       ├── lib/accounts.ts    # selectableAccounts (conti non archiviati per i form), defaultAccountId
+│       ├── lib/budgets.ts     # budgetTotals (senza contare due volte le sottocategorie), daysLeft
 │       ├── lib/labels.ts      # TX_TYPE_LABEL / TX_TYPES (etichette italiane dei tipi transazione)
 │       ├── lib/chartTheme.ts  # palette e colori unici dei grafici Chart.js
 │       ├── types/api.ts       # tipi: User, Account, Category, Tag, Transaction, Budget, RecurringTransaction, Paginated
@@ -232,6 +234,9 @@ make restore FILE=backups/finance-....sql.gz   # ripristino (chiede conferma)
 
 ### Backend (Laravel)
 - **Periodi mensili**: mai `startOfMonth()/endOfMonth()` nei calcoli di reporting — usare `App\Support\FinancialMonth` (`range`, `forYearMonth`, `fromKey`, `key`), che applica `users.month_start_day`. Un ciclo è etichettato `Y-m`/`(year, month)` del mese in cui **inizia**: con `month_start_day = 27` il periodo `2026-06` va dal 27/06 al 26/07; con `1` l'helper è identico al mese di calendario. Lo start day arriva dall'utente autenticato (i command fanno `Auth::loginUsingId`). Fa eccezione `RecurringTransactionRunner`, dove il mese è la *cadenza* di una ricorrente, non un confine di reporting.
+- **Report e istanze condivise**: `ReportService` legge le transazioni con `->toBase()` (niente modelli Eloquent, lo scope utente resta) e tiene cache per istanza: ogni chiave deve comprendere ciò che dipende dall'utente (id, giorno di inizio mese), perché `notifications:scan` usa la stessa istanza per tutti.
+- **Conti archiviati ed esclusi**: `is_archived` nasconde il conto dai form e dalla Dashboard ma lo lascia nel patrimonio e nei report, e gli toglie il ruolo di principale (archiviando dalla UI si mettono in pausa, dopo conferma, le ricorrenti che lo usano; l'API accetta ancora movimenti su un conto archiviato); `include_in_net_worth = false` lo toglie dal patrimonio, non da entrate e uscite: nelle proiezioni (`cashFlowForecast`) il patrimonio segue solo i conti inclusi e conta i giroconti da e verso quelli esclusi.
+- **Saldi «a oggi»**: Conti e Dashboard passano `as_of` con il giorno del client (il server è in UTC); i movimenti con data futura non sono nel saldo né nel patrimonio attuale.
 - **Giorni lavorativi**: una scadenza ricorrente che cade di sabato, domenica o in un festivo nazionale slitta al primo giorno lavorativo successivo con `App\Support\BusinessDay::next()`. Slitta solo la data del movimento (`occurred_at`, `last_run_at`, `next_occurs_on` della Resource): `next_run_at` resta la data teorica e la cadenza avanza da lì, altrimenti la ricorrente scivolerebbe. Runner, `ExpenseForecastService` e `ReportService` applicano la stessa regola. La scadenza successiva si calcola solo con `App\Support\Cadence::advance()`, passando il giorno di `starts_on` come ancoraggio: le cadenze a mesi tornano su quel giorno (limitato alla lunghezza del mese), quindi una mensile del 31 fa 28/2 → 31/3. Festivi per nazione nelle costanti `FIXED`/`EASTER` (oggi solo `IT`); Pasqua calcolata in PHP perché l'immagine non ha `ext-calendar`. Analisi in [RECURRING-BUSINESS-DAYS-ANALYSIS](docs/analysis/RECURRING-BUSINESS-DAYS-ANALYSIS.md).
 - **Limiti delle richieste**: tutte le API passano da `throttleApi()` (limiter `api` in [AppServiceProvider](backend/app/Providers/AppServiceProvider.php), 300 richieste al minuto per utente o IP). Le rotte costose hanno un `throttle` proprio con **prefisso** (`throttle:2,1,prices-refresh`): senza prefisso tutti i `throttle` anonimi di un utente condividono lo stesso contatore. Liste: `$this->perPage($request, $default)` del Controller base (tra 1 e 200), mai `$request->integer('per_page')` diretto. Report: `from`/`to` validati e al massimo 10 anni (`ReportController::MAX_RANGE_YEARS`). Frontend: un 429 fuori da `/auth/*` mostra un toast dall'interceptor di `api.ts`.
 - **Testo dell'utente in uscita**: descrizioni e nomi arrivano anche dagli import bancari, quindi li scrive la controparte. Nell'export CSV le celle di testo passano da `TransactionExportService::cell()` (apostrofo davanti a `= + - @`, tab e CR, anche dopo un `;` che Excel in italiano usa come separatore, altrimenti Excel le esegue come formule). Le email usano `Markdown::withSecuredEncoding()` (in AppServiceProvider): `[`, `<` e `>` dei valori interpolati vengono neutralizzati, quindi nelle righe delle notifiche non si possono mettere link markdown di proposito; per un link si usa `->action()`. Un'email con grafica propria usa `->markdown('mail.<nome>', [...])` con la vista in `backend/resources/views/mail/` (oggi solo il Riepilogo mensile); l'HTML scritto nel template passa, i valori in `{{ }}` restano neutralizzati. Header comune a tutte le email (logo `icon-192.png` da `FRONTEND_URL` + nome app) in `backend/resources/views/vendor/mail/html/header.blade.php`; gli altri componenti restano quelli di Laravel.
@@ -254,7 +259,7 @@ make restore FILE=backups/finance-....sql.gz   # ripristino (chiede conferma)
 - **State**: Pinia store per dominio (auth, accounts, transactions, …)
 - **HTTP**: client axios centralizzato in `src/lib/api.ts` con interceptor CSRF e gestione errori
 - **Test**: Vitest in ambiente node, senza DOM né `@vue/test-utils`; file `*.test.ts` accanto al modulo. Coperti `lib/date`, `lib/money`, `lib/api` (interceptor: adapter axios sostituito, router/store con `vi.mock`, `vi.resetModules` per azzerare il flag CSRF), `useCrud` (`@/lib/api` mockato) e `useQueryFilters` (`vue-router` mockato con una route `reactive`, fake timer per il debounce)
-- **Formattazione**: punto di verità unico per valuta (`src/lib/money.ts` → `formatCurrency`) e date (`src/lib/date.ts` → `formatDate`, che applica la preferenza `auth.user.date_format`; `formatDateWith` per un formato esplicito; `formatMonth` per i periodi mensili `YYYY-MM` dei report, che deriva il formato mese da quello utente togliendo il giorno). Nessuna view deve formattare date a mano (`toLocaleDateString`, `slice(0, 10)`): l'unica eccezione è `ForecastView.periodLabel` (etichetta mese/anno breve). Gli `<input type="date">` restano nativi (valore ISO): la preferenza agisce solo sul display in lettura. Il "mese corrente" lato frontend si costruisce con `financialMonthStart`/`financialMonthRange` (stesso `lib/date.ts`), mai con `getMonth()` a mano.
+- **Formattazione**: punto di verità unico per valuta (`src/lib/money.ts` → `formatCurrency`) e date (`src/lib/date.ts` → `formatDate`, che applica la preferenza `auth.user.date_format`; `formatDateWith` per un formato esplicito; `formatMonth` per i periodi mensili `YYYY-MM` dei report, che deriva il formato mese da quello utente togliendo il giorno). Nessuna view deve formattare date a mano (`toLocaleDateString`, `slice(0, 10)`): l'unica eccezione è `ForecastView.periodLabel` (etichetta mese/anno breve). Gli `<input type="date">` restano nativi (valore ISO): la preferenza agisce solo sul display in lettura. La data di oggi nei form è `todayIso()`, mai `toISOString().slice(0, 10)` (UTC). Il "mese corrente" lato frontend si costruisce con `financialMonthStart`/`financialMonthRange` (stesso `lib/date.ts`), mai con `getMonth()` a mano.
 - **Routing**: lazy import per ogni route
 - **Stile**: Tailwind utility-first, componenti riusabili in `src/components/ui/`. Colori **semantici** dal blocco `@theme` di [style.css](frontend/src/style.css): `primary` (accento/azioni), `income`, `expense`, `transfer`, `warning`, `danger` — niente `green-600`/`red-600`/`indigo-600` grezzi nel codice nuovo. Grafici: colori e palette solo da [chartTheme.ts](frontend/src/lib/chartTheme.ts) (`paletteColor(i)`, `INCOME_COLOR`, …), mai esadecimali nelle view. **Colore della categoria**: dove compare una categoria (liste, ciambelle, linee di trend) si usa il suo `color` con `paletteColor(i)` solo come ripiego (`c.category_color || paletteColor(i)`), così la stessa categoria ha lo stesso colore in Dashboard, Report e Statistiche; nelle liste il pallino è `<CategoryDot :color>` (grigio se assente). Gli endpoint che restituiscono categorie (`by-category`, `category-trend`, `budgets/alerts`, previsione) espongono `category_color`. Importi in lettura con `<Amount>` (`type` per colore/segno da tipo transazione, `signed` per saldi/P/L): il colore non è mai l'unico segnale, c'è sempre il segno `+`/`−`. Classi `.num` (cifre tabulari), `.input-invalid` + `.field-error` per gli errori di campo.
 - **Etichette**: nessun valore enum dell'API in UI. Mappe uniche in [labels.ts](frontend/src/lib/labels.ts): `TX_TYPE_LABEL`, `CATEGORY_TYPE_LABEL`, `ACCOUNT_TYPE_LABEL`, `ASSET_TYPE_LABEL`, `INVESTMENT_SIDE_LABEL`, `RULE_MATCH_LABEL`, `RULE_APPLIES_LABEL`, `RECURRENCE_LABEL`, `CADENCE_LABEL` + `cadenceText(interval, cadence)` ("ogni 2 mesi"), `SCENARIO_CADENCE_LABEL`, `NOTIFICATION_LEVEL_LABEL`. Nelle `<select>` il value resta quello API.
@@ -334,6 +339,7 @@ make restore FILE=backups/finance-....sql.gz   # ripristino (chiede conferma)
 - [x] **ADR 0002 U3** — `investment_plans` dedicati scartati il 2026-12-09: la rata PAC sulle ricorrenti collegate a un holding copre già il caso
 - [x] **Estensione** — Stampa dettagliata dei Report (2026-12-09): tabelle categorie × mesi di uscite ed entrate con sottocategorie e totali di riga e colonna, da `/reports/category-matrix`
 - [x] **Estensione** — Calcolo della rata di un mutuo o prestito nelle voci degli scenari (2026-12-22, [analisi](docs/analysis/MORTGAGE-ANALYSIS.md) §3.9): solo frontend, compila il form della voce mensile
+- [x] **Uso quotidiano** (2026-12-27): saldo di oggi, archiviazione ed esclusione dal patrimonio in Conti; filtro per categoria, totali, azioni multiple, duplica e inserimento in serie in Transazioni; copia dei budget dal mese prima e totali del mese; dai Report e dai Budget ai movimenti; «In arrivo» e movimenti senza categoria in Dashboard. Fix: `include_in_net_worth` era ignorato, lo speso dei budget sommava valute diverse, il riepilogo mensile usava per tutti la valuta del primo utente, la data proposta nei form era quella UTC. Report: `net-worth` in un solo passaggio (3 query invece di 4 per mese; con conti investimento resta un calcolo per mese)
 ### Da fare (coda, non ancora analizzati salvo dove indicato)
 - [ ] **Multitenant / workspace condivisi** — [analisi](docs/analysis/MULTITENANT_ANALYSIS.md) pronta, nessuna implementazione
 - [ ] **Mutui e prestiti nel patrimonio** — [analisi](docs/analysis/MORTGAGE-ANALYSIS.md) pronta, da fare quando c'è un debito reale da inserire
@@ -419,7 +425,7 @@ Tutte le rotte sotto `auth:sanctum`. Index in paginazione (default 25, override 
 ### Accounts — `apiResource('accounts')`
 | Metodo | Path | Query / Body |
 |--------|------|--------------|
-| GET | `/api/accounts` | filtri `type`, `archived` (bool) |
+| GET | `/api/accounts` | filtri `type`, `archived` (bool); `with_balance=1` aggiunge `balance` (valuta del conto) e `balance_base` al giorno `as_of` (default oggi, UTC) |
 | POST | `/api/accounts` | `name`, `type` (cash/bank/card/investment/other), `currency`, `initial_balance`, ... |
 | GET | `/api/accounts/{account}` | — |
 | PATCH/PUT | `/api/accounts/{account}` | campi `sometimes` |
@@ -443,7 +449,9 @@ Tutte le rotte sotto `auth:sanctum`. Index in paginazione (default 25, override 
 ### Transactions — `apiResource('transactions')`
 | Metodo | Path | Note |
 |--------|------|------|
-| GET | `/api/transactions` | filtri `account_id` (anche transfer_account_id), `category_id`, `type`, `from`, `to` (date), `tag_id`, `search` (parole chiave su `description`, AND tra i termini, `LIKE` con escape). Sort `occurred_at` DESC, eager-load `tags`. Paginato (`per_page` default 25, `page`) |
+| GET | `/api/transactions` | filtri `account_id` (anche transfer_account_id), `category_id` (`none` = senza categoria, giroconti esclusi; `subcategories=1` comprende le figlie), `type`, `from`, `to` (date), `tag_id`, `search` (parole chiave su `description`, AND tra i termini, `LIKE` con escape). Sort `occurred_at` DESC, eager-load `tags`. Paginato (`per_page` default 25, `page`) |
+| GET | `/api/transactions/summary` | stessi filtri → `{count, base_currency, income, expense, net, transfers}` su tutte le pagine; `transfers` = giroconti ricevuti meno inviati, solo con `account_id` (altrimenti null) |
+| POST | `/api/transactions/bulk` | `action` (categorize/add_tags/delete), `ids` (max 200), `category_id` (null = togli) o `tag_ids` → `{affected, skipped}`: la categoria si applica solo alle transazioni del suo tipo |
 | POST | `/api/transactions` | `account_id`, `type`, `amount` (>0), `occurred_at`, `category_id?`, `transfer_account_id?` (richiesto se `type=transfer`, diverso da `account_id`), `tag_ids?` |
 | PATCH | `/api/transactions/{transaction}` | sync `tags` se `tag_ids` presente nel body |
 | DELETE | `/api/transactions/{transaction}` | 204 |
@@ -457,11 +465,12 @@ Validazione di appartenenza: tutti i `*_id` riferiti a risorse di dominio passan
 |--------|------|------|
 | GET | `/api/budgets` | filtri `year`, `month`, `category_id`. Ogni risorsa include `spent` = somma `expense` per (category, year, month), **incluse le sotto-categorie dirette** (una query per periodo) |
 | GET | `/api/budgets/alerts` | filtri `year`, `month` (default mese corrente). Ritorna `[{budget_id, category_id, category_name, category_color, year, month, amount, spent, percent, status}]` per i soli budget in `warning` (≥80%) o `exceeded` (≥100%), ordinati per `percent` desc. Rotta registrata **prima** dell'`apiResource` |
+| POST | `/api/budgets/copy` | `from_year`, `from_month`, `to_year`, `to_month` → `{created}`; le categorie che hanno già un budget non cambiano |
 | POST | `/api/budgets` | unique (`user_id`, `category_id`, `year`, `month`) verificato in validation + DB |
 | PATCH | `/api/budgets/{budget}` | stessa unicità in update |
 | DELETE | `/api/budgets/{budget}` | 204 |
 
-Alert calcolati da [BudgetAlertService](backend/app/Services/BudgetAlertService.php) (`WARNING_THRESHOLD = 80`): `spentByCategory()` (condiviso con `BudgetController`) somma le `expense` del mese della categoria e delle sue sotto-categorie dirette (due query: figlie + `SUM ... GROUP BY category_id`); con budget sia sul padre sia sulla figlia la spesa della figlia conta in entrambi; `amount=0` con speso>0 → `exceeded`. Frontend: banner "Alert budget" in [DashboardView](frontend/src/views/DashboardView.vue) (mese corrente) + barra/badge colorati (ambra ≥80%, rosso ≥100%) in [BudgetsView](frontend/src/views/BudgetsView.vue).
+Alert calcolati da [BudgetAlertService](backend/app/Services/BudgetAlertService.php) (`WARNING_THRESHOLD = 80`): `spentByCategory()` (condiviso con `BudgetController`) somma le `expense` del mese della categoria e delle sue sotto-categorie dirette (due query: figlie + somme per categoria, valuta e giorno, convertite nella valuta dell'utente); con budget sia sul padre sia sulla figlia la spesa della figlia conta in entrambi; `amount=0` con speso>0 → `exceeded`. Frontend: banner "Alert budget" in [DashboardView](frontend/src/views/DashboardView.vue) (mese corrente) + barra/badge colorati (ambra ≥80%, rosso ≥100%) in [BudgetsView](frontend/src/views/BudgetsView.vue).
 
 ### Recurring transactions — `apiResource('recurring-transactions')`
 | Metodo | Path | Note |
@@ -500,11 +509,11 @@ Alert calcolati da [BudgetAlertService](backend/app/Services/BudgetAlertService.
 | `/login` | LoginView | precompila `demo@finance.local` / `password` per il seed locale |
 | `/register` | RegisterView | conferma password obbligatoria; frase informativa con link a privacy e cookie policy (nessuna checkbox: la base giuridica è il contratto) |
 | `/privacy`, `/cookie` | PrivacyView, CookieView | pagine legali **pubbliche per tutti** (né `guest` né `requiresAuth`), prima del catch-all |
-| `/` | DashboardView | KPI del mese con confronto, ultime 5 transazioni, budget in allerta, conti, grafici |
-| `/accounts` | AccountsView | CRUD inline |
+| `/` | DashboardView | KPI del mese con confronto, ultime 5 transazioni, movimenti del mese senza categoria, ricorrenti in arrivo (30 giorni), budget in allerta, conti, grafici |
+| `/accounts` | AccountsView | CRUD, saldo di oggi, archivia/riattiva, esclusione dal patrimonio |
 | `/categories` | CategoriesView | CRUD + parent select filtrato per type |
 | `/tags` | TagsView | CRUD + swatch colore |
-| `/transactions` | TransactionsView | CRUD + filtri (conto, type, range date, ricerca descrizione, tag), paginazione (prev/next), supporto transfer. Tag associabili nel form (chip multi-selezione → `tag_ids`) e mostrati come badge colorati in tabella |
+| `/transactions` | TransactionsView | CRUD + filtri (conto, categoria con o senza sottocategorie, type, range date, ricerca descrizione, tag), totali dei movimenti filtrati, azioni multiple sulla pagina (`BulkTransactionBar`: categoria, tag, elimina; fino a 200 righe per pagina), duplica, «Crea e aggiungi altra», paginazione (prev/next), supporto transfer. Tag associabili nel form (chip multi-selezione → `tag_ids`) e mostrati come badge colorati in tabella |
 | `/budgets` | BudgetsView | periodo con frecce mese, progresso barra con `spent / amount`; ambra dalla soglia `notification_preferences.budget_threshold` (la stessa di Dashboard e notifiche), rosso dal 100% |
 | `/recurring` | RecurringView | CRUD ricorrenti, mostra `next_run_at` e flag `is_active`. Categoria (non per i giroconti) copiata dal runner su ogni transazione generata e usata da Previsioni per le uscite ricorrenti |
 
@@ -533,14 +542,14 @@ Tutti i range accettano `?from=YYYY-MM-DD&to=YYYY-MM-DD`; se omessi: default mes
 
 | Metodo | Path | Risposta |
 |--------|------|----------|
-| GET | `/api/reports/summary` | `{from, to, income, expense, net, net_worth, accounts: [{id, name, currency, balance}]}` |
+| GET | `/api/reports/summary` | `{from, to, income, expense, net, net_worth, accounts: [{id, name, currency, balance, balance_base, is_archived, include_in_net_worth}]}`; saldi e patrimonio a fine periodo o, se non è finito, al giorno `as_of` (default oggi) |
 | GET | `/api/reports/by-category?type=expense\|income` | `[{category_id, category_name, total}]` ordinato per total desc |
 | GET | `/api/reports/by-tag?type=expense\|income` | `[{tag_id, tag_name, tag_color, total}]` ordinato per total desc. Join su `tag_transaction`, somma per tag delle transazioni del tipo nel range |
 | GET | `/api/reports/timeline` | `[{period: "YYYY-MM", income, expense, net}]` |
-| GET | `/api/reports/net-worth` | `[{period: "YYYY-MM", net_worth}]` cumulato (initial_balance + Σ income - Σ expense fino a fine mese) |
+| GET | `/api/reports/net-worth` | `[{period: "YYYY-MM", net_worth}]` cumulato a fine mese dei conti con `include_in_net_worth` |
 | GET | `/api/reports/category-matrix?type=expense\|income` | `{periods, rows: [{category_id, category_name, category_color, values, total, children}], totals, total}`: tutte le categorie del tipo × mesi finanziari (default 12 mesi). Le sottocategorie stanno in `children` e si sommano nella principale; i movimenti diretti su una principale con figlie vanno nella figlia «Altro»; «Senza categoria» ha `category_id` null. Usato dalla stampa dettagliata |
 
-Logica in [ReportService](backend/app/Services/ReportService.php). Saldo per conto = `initial_balance + Σ income (account_id) - Σ (expense+transfer con account_id) + Σ transfer con transfer_account_id`. Le transfer si compensano nel net worth aggregato e quindi sono escluse dal cumulato.
+Logica in [ReportService](backend/app/Services/ReportService.php). Saldo per conto = `initial_balance + Σ income (account_id) - Σ (expense+transfer con account_id) + Σ transfer con transfer_account_id`. Il patrimonio è la somma dei saldi dei conti con `include_in_net_worth`: i giroconti si compensano solo tra due conti inclusi.
 
 ### Frontend
 - Libreria: `chart.js` + `vue-chartjs`.

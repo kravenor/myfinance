@@ -61,6 +61,19 @@ describe('useCrud.list', () => {
     expect(crud.loading.value).toBe(false)
   })
 
+  it('ignora la risposta di una richiesta superata da una più recente', async () => {
+    let resolveSlow!: (v: unknown) => void
+    api.get.mockReturnValueOnce(new Promise((r) => (resolveSlow = r)))
+    api.get.mockResolvedValueOnce({ data: { data: [{ id: 2, name: 'Nuova' }], meta } })
+    const crud = useCrud<Item>('accounts')
+    const slow = crud.list({ search: 'a' })
+    await crud.list({ search: 'ab' })
+    resolveSlow({ data: { data: [{ id: 1, name: 'Vecchia' }], meta } })
+    await slow
+    expect(crud.items.value.map((i) => i.id)).toEqual([2])
+    expect(crud.loading.value).toBe(false)
+  })
+
   it('in errore espone il messaggio del server o uno generico, senza rilanciare', async () => {
     const crud = useCrud<Item>('accounts')
     api.get.mockRejectedValueOnce(httpError(403, { message: 'Non autorizzato.' }))

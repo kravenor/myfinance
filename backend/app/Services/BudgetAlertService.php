@@ -6,6 +6,8 @@ use App\Models\Budget;
 use App\Models\Category;
 use App\Models\Transaction;
 use App\Support\FinancialMonth;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Auth;
 
 class BudgetAlertService
 {
@@ -13,6 +15,8 @@ class BudgetAlertService
      * Soglia (in %) oltre la quale un budget è in stato "warning".
      */
     public const WARNING_THRESHOLD = 80.0;
+
+    public function __construct(private readonly CurrencyConverter $converter) {}
 
     /**
      * Alert dei budget per il periodo indicato (esclude gli "ok"), ordinati per percent desc.
@@ -77,6 +81,7 @@ class BudgetAlertService
 
     /**
      * Speso del mese per categoria, includendo le spese delle sotto-categorie dirette.
+     * Le spese in altre valute sono convertite in quella dell'utente al tasso della loro data, come nei report.
      *
      * @param  array<int, int>  $categoryIds
      * @return array<int, float>
@@ -94,21 +99,26 @@ class BudgetAlertService
 
         [$start, $end] = FinancialMonth::forYearMonth($year, $month);
 
-        $totals = Transaction::query()
+        $rows = Transaction::query()
             ->where('type', 'expense')
             ->whereIn('category_id', [...$categoryIds, ...array_keys($parentOf)])
             ->whereBetween('occurred_at', [$start->toDateString(), $end->toDateString()])
-            ->groupBy('category_id')
-            ->selectRaw('category_id, SUM(amount) as total')
-            ->pluck('total', 'category_id');
+            ->groupBy('category_id', 'currency', 'occurred_at')
+            ->selectRaw('category_id, currency, occurred_at, SUM(amount) as total')
+            ->toBase()
+            ->get();
+
+        $base = Auth::user()->currency ?? $this->converter->pivot();
 
         $spent = array_fill_keys($categoryIds, 0.0);
-        foreach ($totals as $categoryId => $total) {
+        foreach ($rows as $row) {
+            $categoryId = (int) $row->category_id;
+            $total = $this->converter->convert((float) $row->total, $row->currency, $base, Carbon::parse($row->occurred_at));
             if (isset($spent[$categoryId])) {
-                $spent[$categoryId] += (float) $total;
+                $spent[$categoryId] += $total;
             }
             if (isset($parentOf[$categoryId])) {
-                $spent[$parentOf[$categoryId]] += (float) $total;
+                $spent[$parentOf[$categoryId]] += $total;
             }
         }
 

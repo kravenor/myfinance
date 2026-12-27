@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\Auth;
  * @property string|null $icon
  * @property bool $is_archived
  * @property bool $include_in_net_worth
+ * @property bool $is_primary
  * @property string|null $notes
  */
 class Account extends Model
@@ -54,7 +55,12 @@ class Account extends Model
         static::saving(function (Account $account) {
             $userId = $account->user_id ?? Auth::id();
 
-            if (! $account->exists && ! $account->is_primary) {
+            // Il principale è il conto proposto nei form: un conto archiviato non può esserlo.
+            if ($account->is_archived) {
+                $account->is_primary = false;
+            }
+
+            if (! $account->exists && ! $account->is_primary && ! $account->is_archived) {
                 $hasPrimary = static::withoutGlobalScopes()
                     ->where('user_id', $userId)
                     ->where('is_primary', true)
@@ -87,13 +93,14 @@ class Account extends Model
                     $replacement = static::withoutGlobalScopes()
                         ->where('user_id', $userId)
                         ->where('id', '!=', $account->id)
+                        ->where('is_archived', false)
                         ->orderBy('created_at')
                         ->first();
 
                     if ($replacement) {
                         $replacement->is_primary = true;
                         $replacement->saveQuietly();
-                    } else {
+                    } elseif (! $account->is_archived) {
                         $account->is_primary = true;
                         $account->saveQuietly();
                     }
@@ -105,6 +112,7 @@ class Account extends Model
             if ($account->is_primary) {
                 $replacement = static::withoutGlobalScopes()
                     ->where('user_id', $account->user_id)
+                    ->where('is_archived', false)
                     ->orderBy('created_at')
                     ->first();
 

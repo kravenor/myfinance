@@ -6,6 +6,7 @@ use App\Http\Requests\Account\StoreAccountRequest;
 use App\Http\Requests\Account\UpdateAccountRequest;
 use App\Http\Resources\AccountResource;
 use App\Models\Account;
+use App\Services\ReportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -13,7 +14,7 @@ use Illuminate\Http\Response;
 
 class AccountController extends Controller
 {
-    public function index(Request $request): AnonymousResourceCollection
+    public function index(Request $request, ReportService $reports): AnonymousResourceCollection
     {
         $this->authorize('viewAny', Account::class);
 
@@ -27,9 +28,17 @@ class AccountController extends Controller
             $query->where('is_archived', $request->boolean('archived'));
         }
 
-        return AccountResource::collection(
-            $query->paginate($this->perPage($request, 25))
-        );
+        $accounts = $query->paginate($this->perPage($request, 25));
+
+        if ($request->boolean('with_balance')) {
+            $balances = collect($reports->balances($this->asOf($request)))->keyBy('id');
+            foreach ($accounts->items() as $account) {
+                $account->setAttribute('balance', $balances[$account->id]['balance']);
+                $account->setAttribute('balance_base', $balances[$account->id]['balance_base']);
+            }
+        }
+
+        return AccountResource::collection($accounts);
     }
 
     public function store(StoreAccountRequest $request): JsonResponse
