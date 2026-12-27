@@ -97,8 +97,13 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('transactions/import', [TransactionImportExportController::class, 'importCommit'])
         ->name('transactions.import.commit')
         ->middleware(ScanNotificationsAfterWrite::class);
+    Route::get('transactions/summary', [TransactionController::class, 'summary'])->name('transactions.summary');
+    Route::post('transactions/bulk', [TransactionController::class, 'bulk'])
+        ->name('transactions.bulk')
+        ->middleware(ScanNotificationsAfterWrite::class);
     Route::apiResource('transactions', TransactionController::class)->middleware(ScanNotificationsAfterWrite::class);
     Route::get('budgets/alerts', [BudgetController::class, 'alerts'])->name('budgets.alerts');
+    Route::post('budgets/copy', [BudgetController::class, 'copy'])->name('budgets.copy')->middleware(ScanNotificationsAfterWrite::class);
     Route::apiResource('budgets', BudgetController::class)->middleware(ScanNotificationsAfterWrite::class);
     Route::apiResource('recurring-transactions', RecurringTransactionController::class)
         ->parameter('recurring-transactions', 'recurring_transaction');

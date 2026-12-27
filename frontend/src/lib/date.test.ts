@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import type { User } from '@/types/api'
-import { financialMonthRange, formatDateWith, formatMonth } from './date'
+import { financialMonthRange, formatDateWith, formatMonth, todayIso } from './date'
 
 function loginWith(prefs: Partial<User>) {
   useAuthStore().user = { date_format: 'd/m/Y', month_start_day: 1, ...prefs } as User
@@ -57,5 +57,16 @@ describe('financialMonthRange', () => {
   it('limita il giorno di inizio a 28', () => {
     loginWith({ month_start_day: 31 })
     expect(financialMonthRange(new Date(2026, 1, 28)).from).toBe('2026-02-28')
+  })
+})
+
+describe('todayIso', () => {
+  afterEach(() => vi.useRealTimers())
+
+  // Fuso dei test: New York. Alle 22 del 5 marzo in UTC è già il 6.
+  it('dà il giorno locale, non quello UTC', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 2, 5, 22, 0))
+    expect(todayIso()).toBe('2026-03-05')
   })
 })

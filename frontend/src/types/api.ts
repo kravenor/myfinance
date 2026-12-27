@@ -58,6 +58,9 @@ export interface Account {
   type: AccountType
   currency: string
   initial_balance: string
+  /** Saldo di oggi: solo con `with_balance=1`. */
+  balance?: string
+  balance_base?: string
   color: string | null
   icon: string | null
   is_archived: boolean
@@ -119,6 +122,16 @@ export interface Budget {
   spent?: string
   created_at: string
   updated_at: string
+}
+
+export interface TransactionTotals {
+  count: number
+  base_currency: string
+  income: string
+  expense: string
+  net: string
+  /** Giroconti ricevuti meno inviati: solo filtrando per conto, altrimenti null. */
+  transfers: string | null
 }
 
 export type RuleMatchType = 'contains' | 'starts_with' | 'equals' | 'regex'

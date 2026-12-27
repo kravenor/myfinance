@@ -4,7 +4,7 @@ import Amount from '@/components/ui/Amount.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
 import { api } from '@/lib/api'
-import { formatDate } from '@/lib/date'
+import { formatDate, todayIso } from '@/lib/date'
 import { INVESTMENT_SIDE_LABEL } from '@/lib/labels'
 import { formatCurrency } from '@/lib/money'
 import RowActions from '@/components/ui/RowActions.vue'
@@ -24,7 +24,7 @@ const editingId = ref<number | null>(null)
 // così l'utente non deve andarla a cercare per registrare una rata PAC.
 const blank = () => ({
   side: 'buy' as InvestmentSide,
-  occurred_at: new Date().toISOString().slice(0, 10),
+  occurred_at: todayIso(),
   amount: '',
   quantity: '',
   price: props.holding.effective_price,

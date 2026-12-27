@@ -16,6 +16,7 @@ return [
     'date' => 'Il campo :attribute deve essere una data valida.',
     'date_format' => 'Il campo :attribute deve avere il formato :format.',
     'different' => 'I campi :attribute e :other devono essere diversi.',
+    'distinct' => 'Il campo :attribute contiene un valore ripetuto.',
     'email' => 'Il campo :attribute deve essere un indirizzo email valido.',
     'exists' => 'Il valore selezionato per :attribute non è valido.',
     'file' => 'Il campo :attribute deve essere un file.',
@@ -55,6 +56,7 @@ return [
         'symbols' => 'Il campo :attribute deve contenere almeno un simbolo.',
         'uncompromised' => 'Questa :attribute è comparsa in una fuga di dati: scegline un\'altra.',
     ],
+    'present' => 'Il campo :attribute deve essere presente.',
     'regex' => 'Il formato del campo :attribute non è valido.',
     'required' => 'Il campo :attribute è obbligatorio.',
     'required_if' => 'Il campo :attribute è obbligatorio quando :other è :value.',
@@ -70,6 +72,7 @@ return [
 
     'attributes' => [
         'account_id' => 'conto',
+        'action' => 'azione',
         'amount' => 'importo',
         'applies_to_type' => 'tipo di transazione',
         'asset_type' => 'tipo di strumento',
@@ -87,6 +90,7 @@ return [
         'fees' => 'commissioni',
         'file' => 'file',
         'initial_balance' => 'saldo iniziale',
+        'ids' => 'transazioni',
         'interval' => 'intervallo',
         'investment_fees' => 'commissioni',
         'investment_holding_id' => 'posizione',

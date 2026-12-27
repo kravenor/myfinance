@@ -20,6 +20,8 @@ withDefaults(
 
 <template>
   <div class="inline-flex items-center gap-1 justify-end">
+    <!-- Azioni in più della riga, prima di Modifica ed Elimina. -->
+    <slot />
     <button
       type="button"
       class="icon-btn icon-btn-edit"

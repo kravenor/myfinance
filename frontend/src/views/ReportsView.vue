@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { financialMonthRange, financialMonthStart, formatDate, formatMonth, toIsoDate } from '@/lib/date'
+import { financialMonthRange, financialMonthStart, formatDate, formatMonth, toIsoDate, todayIso } from '@/lib/date'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { Bar, Doughnut, Line } from 'vue-chartjs'
 import {
@@ -95,16 +95,21 @@ const netWorth = ref<NetWorthPoint[]>([])
 const loading = ref(false)
 const loaded = ref(false)
 
+// Dal totale ai movimenti che lo compongono, con lo stesso tipo e periodo.
+const transactionsLink = (query: Record<string, string>) => ({ name: 'transactions', query: { ...query, type: kind.value, ...range.value } })
+
 const categoryItems = computed(() =>
   categories.value.map((c, i) => ({
     key: c.category_id ?? 'none',
     label: c.category_name,
     value: parseFloat(c.total),
     color: c.category_color || paletteColor(i),
+    // Solo la categoria esatta: qui le sottocategorie hanno un totale a parte.
+    to: transactionsLink({ category_id: String(c.category_id ?? 'none'), subcategories: '0' }),
   })),
 )
 const tagItems = computed(() =>
-  tags.value.map((t, i) => ({ key: t.tag_id, label: t.tag_name, value: parseFloat(t.total), color: t.tag_color || paletteColor(i) })),
+  tags.value.map((t, i) => ({ key: t.tag_id, label: t.tag_name, value: parseFloat(t.total), color: t.tag_color || paletteColor(i), to: transactionsLink({ tag_id: String(t.tag_id) }) })),
 )
 const breakdown = computed(() => (tab.value === 'tag' ? tagItems.value : categoryItems.value))
 const breakdownTotal = computed(() => breakdown.value.reduce((s, i) => s + i.value, 0))
@@ -153,7 +158,7 @@ const tooltip = {
 const donutOptions = { responsive: true, maintainAspectRatio: false, cutout: '62%', plugins: { legend: { display: false }, tooltip } }
 const chartOptions = { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' as const }, tooltip } }
 
-// Carica solo i dati della scheda aperta: il patrimonio netto costa una query di saldo per mese.
+// Carica solo i dati della scheda aperta.
 async function refresh() {
   loading.value = true
   const { from, to } = range.value
@@ -189,7 +194,7 @@ const printing = ref(false)
 const detailed = ref(false)
 const matrices = ref<{ expense: CategoryMatrix; income: CategoryMatrix } | null>(null)
 const showComparison = computed(() => tab.value === 'trend' || printing.value)
-const today = toIsoDate(new Date())
+const today = todayIso()
 const printChartOptions = { ...chartOptions, animation: false as const }
 
 async function print(withDetail = false) {
@@ -351,7 +356,7 @@ function resizeCharts(forPrint: boolean) {
 
       <section v-else class="card p-4 sm:p-5 transition-opacity print:break-inside-avoid" :class="{ 'opacity-60': loading, 'print:hidden': detailed }">
         <h2 class="font-semibold text-slate-900">Patrimonio netto</h2>
-        <p class="mt-1 text-xs text-slate-500">Somma dei saldi di tutti i conti alla fine di ogni mese.</p>
+        <p class="mt-1 text-xs text-slate-500">Somma dei saldi dei conti inclusi nel patrimonio, alla fine di ogni mese.</p>
         <div v-if="netWorth.length" class="mt-4 h-64 sm:h-80 print:h-auto">
           <Line :data="lineData" :options="chartOptions" />
         </div>

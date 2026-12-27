@@ -12,6 +12,7 @@ use App\Models\Transaction;
 use App\Support\BusinessDay;
 use App\Support\Cadence;
 use App\Support\FinancialMonth;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -24,24 +25,30 @@ use Illuminate\Support\Facades\Auth;
  */
 class ReportService
 {
-    private ?string $baseCurrency = null;
-
     public function __construct(
         private readonly CurrencyConverter $converter,
         private readonly InvestmentPriceResolver $priceResolver,
         private readonly HoldingPositionRecalculator $positions,
     ) {}
 
-    /** @var Collection<int|string, EloquentCollection<int, InvestmentTransaction>>|null movimenti per holding, caricati una volta per richiesta */
-    private ?Collection $movementsByHolding = null;
+    /** @var array<string, Carbon> */
+    private array $days = [];
+
+    /** @var array<string, string> giorno di inizio mese e data => mese finanziario */
+    private array $monthKeys = [];
+
+    /** @var array<int, Collection<int|string, EloquentCollection<int, InvestmentTransaction>>> movimenti per utente e holding, caricati una volta */
+    private array $movementsByHolding = [];
 
     /**
-     * Income, expense, net nel range + saldo per conto.
+     * Income, expense, net nel range + saldo per conto e patrimonio a fine range,
+     * o a $today se il range non è ancora finito: i movimenti futuri non sono nel saldo.
      *
      * @return array<string, mixed>
      */
-    public function summary(Carbon $from, Carbon $to): array
+    public function summary(Carbon $from, Carbon $to, Carbon $today): array
     {
+        $balancesAt = $to->min($today);
         $totals = $this->totalsFor($from, $to);
         $income = $totals['income'];
         $expense = $totals['expense'];
@@ -55,8 +62,8 @@ class ReportService
             'expense' => $this->fmt($expense),
             'net' => $this->fmt($income - $expense),
             'saving_rate' => $this->fmt($savingRate * 100),
-            'accounts' => $this->accountBalances($to),
-            'net_worth' => $this->fmt($this->cumulativeBalance($to)),
+            'accounts' => $this->accountBalances($balancesAt),
+            'net_worth' => $this->fmt($this->cumulativeBalance($balancesAt)),
         ];
     }
 
@@ -127,7 +134,7 @@ class ReportService
             ->where('type', $type)
             ->whereBetween('occurred_at', [$from->toDateString(), $to->toDateString()])
             ->whereNotNull('category_id')
-            ->get(['category_id', 'amount', 'currency', 'occurred_at']);
+            ->toBase()->get(['category_id', 'amount', 'currency', 'occurred_at']);
 
         $totalPerCat = [];
         $series = [];
@@ -135,7 +142,7 @@ class ReportService
             $base = $this->toBase($t);
             $cid = (int) $t->category_id;
             $totalPerCat[$cid] = ($totalPerCat[$cid] ?? 0.0) + $base;
-            $key = FinancialMonth::key($t->occurred_at);
+            $key = $this->monthKey($t->occurred_at);
             $series[$cid][$key] = ($series[$cid][$key] ?? 0.0) + $base;
         }
 
@@ -170,9 +177,9 @@ class ReportService
         $transactions = Transaction::query()
             ->where('type', $type)
             ->whereBetween('occurred_at', [$from->toDateString(), $to->toDateString()])
-            ->get(['category_id', 'amount', 'currency', 'occurred_at']);
+            ->toBase()->get(['category_id', 'amount', 'currency', 'occurred_at']);
         foreach ($transactions as $t) {
-            $key = FinancialMonth::key($t->occurred_at);
+            $key = $this->monthKey($t->occurred_at);
             if (isset($empty[$key])) {
                 $cid = (int) $t->category_id;
                 $cells[$cid] ??= $empty;
@@ -249,36 +256,40 @@ class ReportService
             $query->where('type', $type);
         }
 
-        $rows = $query->get();
+        // Si ordina sull'importo convertito, ma i modelli completi servono solo per le prime N.
+        /** @var Collection<int, float> $amounts */
+        $amounts = $query->toBase()
+            ->get(['id', 'amount', 'currency', 'occurred_at'])
+            ->mapWithKeys(fn ($t) => [$t->id => $this->toBase($t)])
+            ->sortDesc()
+            ->take($limit);
 
-        $categories = Category::query()
-            ->whereIn('id', $rows->pluck('category_id')->filter()->all())
-            ->pluck('name', 'id');
-        $accounts = Account::query()
-            ->whereIn('id', $rows->pluck('account_id')->all())
-            ->pluck('name', 'id');
+        $rows = Transaction::query()
+            ->with(['account:id,name', 'category:id,name'])
+            ->whereKey($amounts->keys()->all())
+            ->get()
+            ->keyBy('id');
 
-        return $rows->map(fn (Transaction $t) => [
-            'id' => $t->id,
-            'occurred_at' => $t->occurred_at->toDateString(),
-            'type' => $t->type,
-            'amount' => $t->amount,
-            'currency' => $t->currency,
-            'amount_base' => $this->fmt($this->toBase($t)),
-            'account_name' => $accounts[$t->account_id] ?? null,
-            'category_name' => $t->category_id ? ($categories[$t->category_id] ?? null) : null,
-            'description' => $t->description,
-        ])
-            ->sortByDesc('amount_base')
-            ->take($limit)
-            ->values()
-            ->all();
+        return $amounts->map(fn (float $base, int $id) => [
+            'id' => $id,
+            'occurred_at' => $rows[$id]->occurred_at->toDateString(),
+            'type' => $rows[$id]->type,
+            'amount' => $rows[$id]->amount,
+            'currency' => $rows[$id]->currency,
+            'amount_base' => $this->fmt($base),
+            'account_name' => $rows[$id]->account?->name,
+            'category_name' => $rows[$id]->category?->name,
+            'description' => $rows[$id]->description,
+        ])->values()->all();
     }
 
     /**
      * Proietta i flussi futuri stimati per N mesi a partire dalle ricorrenti attive.
      * In parallelo una seconda proiezione aggiunge a ogni mese il net "storico"
      * delle transazioni non ricorrenti (vedi historicalNonRecurringNet).
+     *
+     * Entrate, uscite e net sono di tutti i conti; il patrimonio proiettato segue solo
+     * quelli inclusi, giroconti da e verso un conto escluso compresi.
      *
      * @return array<int, array<string, mixed>>
      */
@@ -290,14 +301,18 @@ class ReportService
         $base = $this->baseCurrency();
 
         $buckets = $this->monthBuckets($start, $end);
-        $deltas = array_fill_keys(array_keys($buckets), ['income' => 0.0, 'expense' => 0.0]);
+        $deltas = array_fill_keys(array_keys($buckets), ['income' => 0.0, 'expense' => 0.0, 'worth' => 0.0]);
+        $included = $this->netWorthAccounts()->modelKeys();
 
         $recurrings = RecurringTransaction::query()
             ->where('is_active', true)
-            ->whereIn('type', ['income', 'expense'])
             ->get();
 
         foreach ($recurrings as $r) {
+            $direction = $this->netWorthDirection($r, $included);
+            if ($r->type === 'transfer' && $direction === 0) {
+                continue;
+            }
             $cursor = $r->next_run_at->copy();
             while ($cursor->lte($end)) {
                 if ($r->ends_on && $cursor->gt($r->ends_on)) {
@@ -307,7 +322,11 @@ class ReportService
                 if ($on->gte($start) && $on->lte($end)) {
                     $key = FinancialMonth::key($on);
                     if (isset($deltas[$key])) {
-                        $deltas[$key][$r->type] += $this->converter->convert((float) $r->amount, $r->currency, $base, $on);
+                        $amount = $this->converter->convert((float) $r->amount, $r->currency, $base, $on);
+                        $deltas[$key]['worth'] += $direction * $amount;
+                        if ($r->type !== 'transfer') {
+                            $deltas[$key][$r->type] += $amount;
+                        }
                     }
                 }
                 $cursor = Cadence::advance($cursor, $r->cadence, max(1, (int) $r->interval), $r->starts_on->day);
@@ -316,12 +335,12 @@ class ReportService
 
         $running = $this->cumulativeBalance($start->copy()->subDay());
         $runningWithHistory = $running;
-        $historicalNet = $this->historicalNonRecurringNet($start);
+        [$historicalNet, $historicalWorth] = $this->historicalNonRecurringNet($start, $included);
         $out = [];
         foreach ($deltas as $key => $d) {
             $net = $d['income'] - $d['expense'];
-            $running += $net;
-            $runningWithHistory += $net + $historicalNet;
+            $running += $d['worth'];
+            $runningWithHistory += $d['worth'] + $historicalWorth;
             $out[] = [
                 'period' => $key,
                 'income' => $this->fmt($d['income']),
@@ -344,26 +363,60 @@ class ReportService
      * ponytail: mediana mensile di entrate e uscite, così una spesa eccezionale
      * non sposta tutta la proiezione; niente stagionalità né trend, aggiungerli
      * se la linea si discosta sistematicamente dal reale.
+     *
+     * @param  array<int, int>  $included  conti nel patrimonio
+     * @return array{float, float} net di tutti i conti, variazione del solo patrimonio
      */
-    private function historicalNonRecurringNet(Carbon $currentStart): float
+    private function historicalNonRecurringNet(Carbon $currentStart, array $included): array
     {
         [$from] = FinancialMonth::range($currentStart->copy()->subMonthsNoOverflow(12));
         $to = $currentStart->copy()->subDay()->endOfDay();
 
         $rows = Transaction::query()
-            ->whereIn('type', ['income', 'expense'])
             ->whereNull('recurring_transaction_id')
             ->whereBetween('occurred_at', [$from->toDateString(), $to->toDateString()])
             ->orderBy('occurred_at')
-            ->get(['type', 'amount', 'currency', 'occurred_at']);
+            ->toBase()->get(['type', 'amount', 'currency', 'occurred_at', 'account_id', 'transfer_account_id']);
 
+        $worth = $rows->map(function (object $t) use ($included): object {
+            $direction = $this->netWorthDirection($t, $included);
+
+            return (object) [...(array) $t, 'type' => [-1 => 'expense', 0 => null, 1 => 'income'][$direction]];
+        });
+
+        return [
+            $this->medianMonthlyNet($rows->where('type', '!=', 'transfer'), $to),
+            $this->medianMonthlyNet($worth->whereNotNull('type'), $to),
+        ];
+    }
+
+    /**
+     * Effetto di un movimento sul patrimonio: +1 lo aumenta, -1 lo riduce, 0 non lo cambia
+     * (conto escluso, o giroconto tra due conti dalla stessa parte).
+     *
+     * @param  RecurringTransaction|object  $t
+     * @param  array<int, int>  $included
+     */
+    private function netWorthDirection($t, array $included): int
+    {
+        $own = in_array((int) $t->account_id, $included, true) ? 1 : 0;
+        if ($t->type !== 'transfer') {
+            return $t->type === 'income' ? $own : -$own;
+        }
+
+        return (in_array((int) $t->transfer_account_id, $included, true) ? 1 : 0) - $own;
+    }
+
+    /** @param  Collection<int, \stdClass>  $rows  entrate e uscite in ordine di data */
+    private function medianMonthlyNet(Collection $rows, Carbon $to): float
+    {
         if ($rows->isEmpty()) {
             return 0.0;
         }
 
-        $buckets = $this->monthBuckets($rows->first()->occurred_at, $to);
+        $buckets = $this->monthBuckets(Carbon::parse($rows->first()->occurred_at), $to);
         foreach ($rows as $t) {
-            $buckets[FinancialMonth::key($t->occurred_at)][$t->type] += $this->toBase($t);
+            $buckets[$this->monthKey($t->occurred_at)][$t->type] += $this->toBase($t);
         }
 
         $buckets = collect($buckets);
@@ -379,7 +432,7 @@ class ReportService
         $rows = Transaction::query()
             ->whereIn('type', ['income', 'expense'])
             ->whereBetween('occurred_at', [$from->toDateString(), $to->toDateString()])
-            ->get(['type', 'amount', 'currency', 'occurred_at']);
+            ->toBase()->get(['type', 'amount', 'currency', 'occurred_at']);
 
         $income = 0.0;
         $expense = 0.0;
@@ -393,6 +446,62 @@ class ReportService
         }
 
         return ['income' => $income, 'expense' => $expense];
+    }
+
+    /**
+     * Conteggio, entrate e uscite (in valuta base) di un elenco di transazioni già filtrato.
+     * I giroconti contano nel numero ma non negli importi.
+     *
+     * @param  Builder<Transaction>  $query
+     * @return array{count: int, base_currency: string, income: string, expense: string, net: string}
+     */
+    public function totalsOf(Builder $query, ?int $accountId = null): array
+    {
+        // Visti da un conto i giroconti ne cambiano il saldo; su tutti i conti si compensano.
+        $transfers = $accountId === null ? null : $this->transfersInto($query->clone(), $accountId);
+        $rows = $query->toBase()
+            ->groupBy('type', 'currency', 'occurred_at')
+            ->selectRaw('type, currency, occurred_at, SUM(amount) as amount, COUNT(*) as items')
+            ->get();
+
+        $sum = ['income' => 0.0, 'expense' => 0.0, 'transfer' => 0.0];
+        foreach ($rows as $row) {
+            $sum[$row->type] += $this->toBase($row);
+        }
+
+        return [
+            'count' => (int) $rows->sum('items'),
+            'base_currency' => $this->baseCurrency(),
+            'income' => $this->fmt($sum['income']),
+            'expense' => $this->fmt($sum['expense']),
+            'net' => $this->fmt($sum['income'] - $sum['expense']),
+            'transfers' => $transfers === null ? null : $this->fmt($transfers),
+        ];
+    }
+
+    /**
+     * Giroconti ricevuti meno inviati dal conto, in valuta base.
+     *
+     * @param  Builder<Transaction>  $query
+     */
+    private function transfersInto(Builder $query, int $accountId): float
+    {
+        $currency = Account::query()->whereKey($accountId)->value('currency');
+        $rows = $query->where('type', 'transfer')->toBase()
+            ->get(['account_id', 'amount', 'transfer_amount', 'currency', 'occurred_at']);
+
+        $total = 0.0;
+        foreach ($rows as $row) {
+            if ((int) $row->account_id === $accountId) {
+                $total -= $this->toBase($row);
+            } else {
+                $row->amount = $row->transfer_amount ?? $row->amount;
+                $row->currency = $currency;
+                $total += $this->toBase($row);
+            }
+        }
+
+        return $total;
     }
 
     private function pct(float $previous, float $current): ?string
@@ -414,7 +523,7 @@ class ReportService
         $rows = Transaction::query()
             ->where('type', $type)
             ->whereBetween('occurred_at', [$from->toDateString(), $to->toDateString()])
-            ->get(['category_id', 'amount', 'currency', 'occurred_at']);
+            ->toBase()->get(['category_id', 'amount', 'currency', 'occurred_at']);
 
         $totals = [];
         foreach ($rows as $t) {
@@ -448,6 +557,7 @@ class ReportService
             ->where('transactions.type', $type)
             ->whereBetween('transactions.occurred_at', [$from->toDateString(), $to->toDateString()])
             ->join('tag_transaction', 'tag_transaction.transaction_id', '=', 'transactions.id')
+            ->toBase()
             ->get([
                 'tag_transaction.tag_id as tag_id',
                 'transactions.amount as amount',
@@ -457,7 +567,7 @@ class ReportService
 
         $totals = [];
         foreach ($rows as $r) {
-            $tagId = (int) $r->getAttribute('tag_id');
+            $tagId = (int) $r->tag_id;
             $totals[$tagId] = ($totals[$tagId] ?? 0.0) + $this->toBase($r);
         }
         arsort($totals);
@@ -485,12 +595,12 @@ class ReportService
         $transactions = Transaction::query()
             ->whereIn('type', ['income', 'expense'])
             ->whereBetween('occurred_at', [$from->toDateString(), $to->toDateString()])
-            ->get(['type', 'amount', 'currency', 'occurred_at']);
+            ->toBase()->get(['type', 'amount', 'currency', 'occurred_at']);
 
         $buckets = $this->monthBuckets($from, $to);
 
         foreach ($transactions as $t) {
-            $key = FinancialMonth::key($t->occurred_at);
+            $key = $this->monthKey($t->occurred_at);
             if (! isset($buckets[$key])) {
                 continue;
             }
@@ -512,16 +622,85 @@ class ReportService
      */
     public function netWorth(Carbon $from, Carbon $to): array
     {
+        $keys = array_keys($this->monthBuckets($from, $to));
+        $ends = array_map(fn (string $key) => FinancialMonth::fromKey($key)[1], $keys);
+        $accounts = $this->netWorthAccounts();
+        $flows = $this->dailyCashFlows(end($ends));
+        $cash = $accounts->mapWithKeys(fn (Account $a) => [$a->id => (float) $a->initial_balance])->all();
+        $base = $this->baseCurrency();
+
+        // I movimenti si leggono una volta e si accumulano mese dopo mese, invece di risommare tutto lo storico a ogni punto.
         $out = [];
-        foreach (array_keys($this->monthBuckets($from, $to)) as $key) {
-            $monthEnd = FinancialMonth::fromKey($key)[1];
+        $next = 0;
+        foreach ($keys as $i => $key) {
+            $monthEnd = $ends[$i];
+            $limit = $monthEnd->toDateString();
+            for (; $next < count($flows) && $flows[$next]['date'] <= $limit; $next++) {
+                $accountId = $flows[$next]['account_id'];
+                if (isset($cash[$accountId])) {
+                    $cash[$accountId] += $flows[$next]['amount'];
+                }
+            }
+
+            $market = $this->investmentMarketValues($accounts, $monthEnd);
             $out[] = [
                 'period' => $key,
-                'net_worth' => $this->fmt($this->cumulativeBalance($monthEnd)),
+                'net_worth' => $this->fmt($accounts->sum(fn (Account $a) => $this->converter->convert(
+                    $a->type === 'investment' ? ($market[$a->id] ?? 0.0) : $cash[$a->id],
+                    $a->currency,
+                    $base,
+                    $monthEnd,
+                ))),
             ];
         }
 
         return $out;
+    }
+
+    /** @return EloquentCollection<int, Account> conti che concorrono al patrimonio netto */
+    private function netWorthAccounts(): EloquentCollection
+    {
+        return Account::query()->where('include_in_net_worth', true)->orderBy('name')->get();
+    }
+
+    /**
+     * Variazioni di saldo per conto e giorno fino a $upTo, in ordine di data
+     * (stesse regole di {@see rawAccountBalances}).
+     *
+     * @return list<array{account_id: int, date: string, amount: float}>
+     */
+    private function dailyCashFlows(Carbon $upTo): array
+    {
+        $flows = [];
+        $collect = function (string $accountColumn, string $sum, array $types) use (&$flows, $upTo): void {
+            $rows = Transaction::query()
+                ->where('occurred_at', '<=', $upTo->toDateString())
+                ->whereIn('type', $types)
+                ->whereNotNull($accountColumn)
+                ->groupBy($accountColumn, 'occurred_at')
+                ->selectRaw("{$accountColumn} as account_ref, occurred_at, {$sum} as total")
+                ->toBase()
+                ->get();
+            foreach ($rows as $row) {
+                $flows[] = ['account_id' => (int) $row->account_ref, 'date' => substr($row->occurred_at, 0, 10), 'amount' => (float) $row->total];
+            }
+        };
+
+        $collect('account_id', "SUM(CASE WHEN type = 'income' THEN amount ELSE -amount END)", ['income', 'expense', 'transfer']);
+        $collect('transfer_account_id', 'SUM(COALESCE(transfer_amount, amount))', ['transfer']);
+        usort($flows, fn (array $a, array $b) => $a['date'] <=> $b['date']);
+
+        return $flows;
+    }
+
+    /**
+     * Saldo di ogni conto a una data, nella valuta del conto e in quella base.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function balances(Carbon $upTo): array
+    {
+        return $this->accountBalances($upTo);
     }
 
     /**
@@ -540,6 +719,8 @@ class ReportService
             'currency' => $a['currency'],
             'balance' => $this->fmt($a['balance']),
             'balance_base' => $this->fmt($this->converter->convert($a['balance'], $a['currency'], $base, $upTo)),
+            'is_archived' => $a['is_archived'],
+            'include_in_net_worth' => $a['include_in_net_worth'],
         ])->all();
     }
 
@@ -549,7 +730,7 @@ class ReportService
      * con fallback su `amount`. Per i conti `investment` il saldo è invece il
      * valore di mercato delle holding (convertito nella valuta del conto).
      *
-     * @return Collection<int, array{id: int, name: string, currency: string, balance: float}>
+     * @return Collection<int, array{id: int, name: string, currency: string, is_archived: bool, include_in_net_worth: bool, balance: float}>
      */
     private function rawAccountBalances(Carbon $upTo): Collection
     {
@@ -587,6 +768,8 @@ class ReportService
             'id' => $a->id,
             'name' => $a->name,
             'currency' => $a->currency,
+            'is_archived' => $a->is_archived,
+            'include_in_net_worth' => $a->include_in_net_worth,
             'balance' => $a->type === 'investment'
                 ? ($marketValues[$a->id] ?? 0.0)
                 : (float) $a->initial_balance
@@ -642,7 +825,7 @@ class ReportService
     /** @return Collection<int|string, EloquentCollection<int, InvestmentTransaction>> */
     private function movementsByHolding(): Collection
     {
-        return $this->movementsByHolding ??= InvestmentTransaction::query()
+        return $this->movementsByHolding[(int) Auth::id()] ??= InvestmentTransaction::query()
             ->orderBy('occurred_at')
             ->orderBy('id')
             ->get()
@@ -651,14 +834,14 @@ class ReportService
     }
 
     /**
-     * Patrimonio netto (in valuta base) al $upTo = somma dei saldi conto
-     * convertiti al tasso del $upTo.
+     * Patrimonio netto (in valuta base) al $upTo = somma dei saldi dei conti
+     * inclusi nel patrimonio, convertiti al tasso del $upTo.
      */
     private function cumulativeBalance(Carbon $upTo): float
     {
         $base = $this->baseCurrency();
 
-        return $this->rawAccountBalances($upTo)->sum(
+        return $this->rawAccountBalances($upTo)->where('include_in_net_worth', true)->sum(
             fn (array $a) => $this->converter->convert($a['balance'], $a['currency'], $base, $upTo)
         );
     }
@@ -686,15 +869,34 @@ class ReportService
      */
     private function toBase($t): float
     {
-        $date = $t->occurred_at instanceof Carbon ? $t->occurred_at : Carbon::parse($t->occurred_at);
+        $amount = (float) $t->amount;
+        if (strtoupper($t->currency) === $this->baseCurrency()) {
+            return $amount;
+        }
 
-        return $this->converter->convert((float) $t->amount, $t->currency, $this->baseCurrency(), $date);
+        return $this->converter->convert($amount, $t->currency, $this->baseCurrency(), $this->day($t->occurred_at));
+    }
+
+    /** Mese finanziario di una data, calcolato una volta per giorno distinto. */
+    private function monthKey(Carbon|string $date): string
+    {
+        $day = $this->day($date);
+
+        $startDay = FinancialMonth::startDay();
+
+        return $this->monthKeys[$startDay.'|'.$day->toDateString()] ??= FinancialMonth::key($day, $startDay);
+    }
+
+    private function day(Carbon|string $date): Carbon
+    {
+        return $date instanceof Carbon ? $date : $this->days[$date] ??= Carbon::parse($date);
     }
 
     private function baseCurrency(): string
     {
         // Sotto auth:sanctum l'utente è sempre presente; currency ha default 'EUR'.
-        return $this->baseCurrency ??= strtoupper(Auth::user()->currency);
+        // Mai in cache: `notifications:scan` usa la stessa istanza per tutti gli utenti.
+        return strtoupper(Auth::user()->currency);
     }
 
     private function fmt(float $value): string

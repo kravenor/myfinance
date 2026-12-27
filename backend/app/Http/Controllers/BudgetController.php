@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\Budget\CopyBudgetsRequest;
 use App\Http\Requests\Budget\StoreBudgetRequest;
 use App\Http\Requests\Budget\UpdateBudgetRequest;
 use App\Http\Resources\BudgetResource;
@@ -14,6 +15,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 
 class BudgetController extends Controller
 {
@@ -71,6 +73,35 @@ class BudgetController extends Controller
         return (new BudgetResource($budget))
             ->response()
             ->setStatusCode(Response::HTTP_CREATED);
+    }
+
+    /** Copia nel mese di destinazione i budget del mese di origine, senza toccare le categorie che ne hanno già uno. */
+    public function copy(CopyBudgetsRequest $request): JsonResponse
+    {
+        $this->authorize('create', Budget::class);
+
+        $data = $request->validated();
+        $target = ['year' => $data['to_year'], 'month' => $data['to_month']];
+
+        $created = DB::transaction(function () use ($data, $target): int {
+            $existing = Budget::query()->where($target)->pluck('category_id');
+            $source = Budget::query()
+                ->where(['year' => $data['from_year'], 'month' => $data['from_month']])
+                ->whereNotIn('category_id', $existing)
+                ->get();
+
+            // insertOrIgnore: con due copie sovrapposte la seconda trova i budget già creati, non un errore.
+            return Budget::query()->insertOrIgnore($source->map(fn (Budget $budget) => [
+                ...$target,
+                'user_id' => $budget->user_id,
+                'category_id' => $budget->category_id,
+                'amount' => $budget->amount,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ])->all());
+        });
+
+        return response()->json(['data' => ['created' => $created]]);
     }
 
     public function show(Budget $budget): BudgetResource

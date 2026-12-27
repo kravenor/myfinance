@@ -4,6 +4,8 @@ export interface AccountBalance {
   currency: string
   balance: string
   balance_base: string
+  is_archived: boolean
+  include_in_net_worth: boolean
 }
 
 export interface ReportSummary {

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { formatDate } from '@/lib/date'
+import { formatDate, todayIso } from '@/lib/date'
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '@/lib/api'
+import { selectableAccounts } from '@/lib/accounts'
 import { useAuthStore } from '@/stores/auth'
 import { formatCurrency as money, CURRENCIES } from '@/lib/money'
 import { MUTED_COLOR, PRIMARY_COLOR } from '@/lib/chartTheme'
@@ -173,7 +174,7 @@ const accounts = ref<Account[]>([])
 const itemsScenario = ref<Scenario | null>(null)
 const items = ref<ScenarioItem[]>([])
 const itemsLoading = ref(false)
-const today = new Date().toISOString().slice(0, 10)
+const today = todayIso()
 
 const itemForm = ref({
   type: 'expense' as ScenarioItemType,
@@ -736,7 +737,7 @@ onMounted(async () => {
             <label class="label">Conto</label>
             <select v-model="itemForm.account_id" class="input" aria-describedby="hint-item-account">
               <option value="">—</option>
-              <option v-for="a in accounts" :key="a.id" :value="a.id">{{ a.name }}</option>
+              <option v-for="a in selectableAccounts(accounts, Number(itemForm.account_id))" :key="a.id" :value="a.id">{{ a.name }}</option>
             </select>
             <p id="hint-item-account" class="field-hint">Facoltativo: imposta la valuta del conto. La previsione somma tutti i conti.</p>
           </div>

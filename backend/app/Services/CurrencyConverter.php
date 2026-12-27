@@ -21,6 +21,9 @@ class CurrencyConverter
     /** @var array<string, array<string, float>> currency => [date => rate] ordinati per data asc */
     private array $cache = [];
 
+    /** @var array<string, list<string>> currency => date dei tassi, per la ricerca binaria */
+    private array $days = [];
+
     public function pivot(): string
     {
         return strtoupper((string) config('finance.pivot_currency', 'EUR'));
@@ -62,17 +65,21 @@ class CurrencyConverter
         }
 
         $target = $date->toDateString();
-        $chosen = null;
-        foreach ($rates as $day => $rate) {
-            if ($day <= $target) {
-                $chosen = $rate;
+        $days = $this->days[$currency];
 
-                continue;
+        // Ultimo tasso <= data con ricerca binaria: i report chiamano qui una volta per transazione.
+        $low = 0;
+        $high = count($days);
+        while ($low < $high) {
+            $middle = intdiv($low + $high, 2);
+            if ($days[$middle] <= $target) {
+                $low = $middle + 1;
+            } else {
+                $high = $middle;
             }
-            break;
         }
 
-        return $chosen ?? reset($rates);
+        return $rates[$days[max(0, $low - 1)]];
     }
 
     /**
@@ -97,6 +104,7 @@ class CurrencyConverter
                 ->pluck('rate', 'date')
                 ->map(fn ($rate) => (float) $rate)
                 ->all();
+            $this->days[$currency] = array_keys($this->cache[$currency]);
         }
 
         return $this->cache[$currency];
